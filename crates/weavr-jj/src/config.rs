@@ -30,8 +30,7 @@ fn read_config_value(root: &Path) -> String {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+        .map_or_default(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
 /// Parses a raw config value into a [`ConflictMarkerStyle`].

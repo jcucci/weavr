@@ -14,7 +14,7 @@ pub(crate) struct RawMergeOutput<D> {
     pub description: String,
 }
 
-/// Shared try_merge scaffold for all AST mergers.
+/// Shared `try_merge` scaffold for all AST mergers.
 ///
 /// Handles the common parse-dispatch-format control flow:
 /// 1. Parse left and right fragments (bail if unparsable).

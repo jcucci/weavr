@@ -54,6 +54,7 @@ use weavr_core::Resolution;
 /// - `suggest` should return a `Resolution` with `ResolutionStrategyKind::AiSuggested`
 /// - `explain` provides natural language explanation without suggesting a resolution
 /// - Both methods may return `Ok(None)` if the provider declines to respond
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait AiProvider: Send + Sync {
     /// Returns the provider name (e.g., "claude", "openai", "local").

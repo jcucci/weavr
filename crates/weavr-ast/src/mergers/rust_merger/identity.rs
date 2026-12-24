@@ -49,7 +49,7 @@ impl ItemIdentity {
             Item::Trait(t) => Self::Trait(t.ident.to_string()),
             Item::Impl(i) => {
                 let self_ty = render_tokens(&i.self_ty);
-                if let Some((_, ref path, _)) = i.trait_ {
+                if let Some((ref path, _)) = i.trait_ {
                     Self::Impl(format!("{} for {self_ty}", render_tokens(path)))
                 } else {
                     Self::Impl(self_ty)

@@ -75,7 +75,7 @@ fn build_impl_identity_map(items: &[ImplItem]) -> HashMap<ImplItemIdentity, &Imp
 
 /// Returns the rendered token string for an impl block, for description purposes.
 pub(super) fn impl_description(item: &syn::ItemImpl) -> String {
-    if let Some((_, ref path, _)) = item.trait_ {
+    if let Some((ref path, _)) = item.trait_ {
         format!(
             "{} for {}",
             render_tokens(path),

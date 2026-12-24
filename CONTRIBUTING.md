@@ -6,7 +6,8 @@ Contributions are welcome! For large changes, please open an issue to discuss be
 
 ### Prerequisites
 
-- Rust 1.75+ (install via [rustup](https://rustup.rs/))
+- Rust 1.99+ (install via [rustup](https://rustup.rs/))
+- A C compiler (`cc`/`gcc`/`clang`, or MSVC Build Tools on Windows) for the `tree-sitter` AST grammars
 
 ### Build and test
 
@@ -16,13 +17,13 @@ git clone https://github.com/jcucci/weavr.git
 cd weavr
 
 # Build all crates
-cargo build --workspace
+cargo build --workspace --all-features
 
 # Run tests
-cargo test --workspace
+cargo test --workspace --all-features
 
 # Run clippy (must match CI)
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # Check formatting
 cargo fmt --all --check

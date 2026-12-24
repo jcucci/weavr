@@ -17,7 +17,7 @@ weavr models each conflict hunk as an explicit domain object with typed resoluti
 ## Quick start
 
 ```bash
-# Install (Rust 1.75+)
+# Install (Rust 1.99+)
 cargo install weavr-cli
 
 # Register as your Git merge driver
@@ -48,19 +48,22 @@ weavr uses Cargo feature flags for optional integrations:
 | Flag | Description |
 |------|-------------|
 | `jj` | Jujutsu VCS support *(default)* |
-| `ai-claude` | Claude AI provider |
-| `ai-openai` | OpenAI provider |
-| `ai-local` | Local model support (Ollama) |
-| `ai-all` | All AI providers |
+| `ast-all` | All AST languages: Rust, C#, TypeScript, Go *(default)* |
 | `ast-rust` | Rust AST merge (syn) |
 | `ast-csharp` | C# AST merge (tree-sitter) |
 | `ast-typescript` | TypeScript AST merge (tree-sitter) |
 | `ast-go` | Go AST merge (tree-sitter) |
-| `ast-all` | All AST languages |
+| `ai-claude` | Claude AI provider |
+| `ai-openai` | OpenAI provider |
+| `ai-local` | Local model support (Ollama) |
+| `ai-all` | All AI providers |
 
 ```bash
-# Install with Claude AI and Rust AST support
-cargo install weavr-cli --features ai-claude,ast-rust
+# Default install includes Jujutsu (jj) and all AST language mergers
+cargo install weavr-cli
+
+# Minimal install with only Rust AST support
+cargo install weavr-cli --no-default-features --features ast-rust
 ```
 
 ## Documentation

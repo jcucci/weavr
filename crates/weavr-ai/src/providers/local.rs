@@ -119,15 +119,13 @@ impl LocalProvider {
         let base_section = request
             .base
             .as_ref()
-            .map(|b| format!("\nBase (common ancestor):\n```\n{b}\n```\n"))
-            .unwrap_or_default();
+            .map_or_default(|b| format!("\nBase (common ancestor):\n```\n{b}\n```\n"));
 
         let language_hint = request
             .context
             .language
             .as_ref()
-            .map(|l| format!("\nLanguage: {l}"))
-            .unwrap_or_default();
+            .map_or_default(|l| format!("\nLanguage: {l}"));
 
         format!(
             r#"You are a merge conflict resolver. Given two versions of code that conflict, suggest a merged resolution.
@@ -166,8 +164,7 @@ Important:
         let base_section = request
             .base
             .as_ref()
-            .map(|b| format!("\nBase (common ancestor):\n```\n{b}\n```\n"))
-            .unwrap_or_default();
+            .map_or_default(|b| format!("\nBase (common ancestor):\n```\n{b}\n```\n"));
 
         format!(
             r"You are a merge conflict analyzer. Explain the differences between these two versions of code.

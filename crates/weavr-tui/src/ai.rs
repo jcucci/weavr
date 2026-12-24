@@ -366,9 +366,7 @@ pub fn poll_ai_events(app: &mut App) {
                     );
                     // Only show status message if this is for the current hunk
                     if app.current_hunk().is_some_and(|h| h.id == hunk_id) {
-                        let conf_str = confidence
-                            .map(|c| format!(" ({c}% confidence)"))
-                            .unwrap_or_default();
+                        let conf_str = confidence.map_or_default(|c| format!(" ({c}% confidence)"));
                         app.set_status_message(&format!(
                             "AI suggestion ready{conf_str} - Enter to accept, Esc to dismiss"
                         ));

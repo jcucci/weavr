@@ -244,10 +244,7 @@ pub(super) fn build_result_document<'a>(
                         .add_modifier(Modifier::ITALIC);
                     let header_style = ghost_style.add_modifier(Modifier::BOLD);
 
-                    let conf_str = suggestion
-                        .confidence
-                        .map(|c| format!(" ({c}%)"))
-                        .unwrap_or_default();
+                    let conf_str = suggestion.confidence.map_or_default(|c| format!(" ({c}%)"));
                     let desc_str = if suggestion.description.is_empty() {
                         String::new()
                     } else {
@@ -282,10 +279,7 @@ pub(super) fn build_result_document<'a>(
                         .add_modifier(Modifier::ITALIC);
                     let header_style = ghost_style.add_modifier(Modifier::BOLD);
 
-                    let conf_str = suggestion
-                        .confidence
-                        .map(|c| format!(" ({c}%)"))
-                        .unwrap_or_default();
+                    let conf_str = suggestion.confidence.map_or_default(|c| format!(" ({c}%)"));
                     lines.push(Line::from(Span::styled(
                         format!("──── AI Suggestion{conf_str} ────"),
                         header_style,

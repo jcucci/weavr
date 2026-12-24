@@ -97,9 +97,7 @@ pub fn request_suggestion(app: &mut App) {
                     description,
                 },
             );
-            let conf_str = confidence
-                .map(|c| format!(" ({c}% confidence)"))
-                .unwrap_or_default();
+            let conf_str = confidence.map_or_default(|c| format!(" ({c}% confidence)"));
             app.set_status_message(&format!(
                 "AST merge ready{conf_str} - Enter to accept, Esc to dismiss"
             ));

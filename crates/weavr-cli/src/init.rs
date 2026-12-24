@@ -31,8 +31,8 @@ const DEFAULT_CONFIG_TEMPLATE: &str = r#"# weavr configuration
 # [keybindings]
 # next_hunk = ["j", "<Down>"]
 # prev_hunk = ["k", "<Up>"]
-# resolve_left = "a"
-# resolve_right = "d"
+# resolve_left = "o"
+# resolve_right = "t"
 # resolve_both = "b"
 # quit = "q"
 "#;
@@ -401,6 +401,9 @@ mod tests {
         let content = std::fs::read_to_string(dir.path().join(".weavr.toml")).unwrap();
         assert!(content.contains("[theme]"));
         assert!(content.contains("[strategies]"));
+        assert!(content.contains(r#"resolve_left = "o""#));
+        assert!(content.contains(r#"resolve_right = "t""#));
+        assert!(content.contains(r#"resolve_both = "b""#));
     }
 
     #[test]

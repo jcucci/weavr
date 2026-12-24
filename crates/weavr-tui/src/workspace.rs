@@ -192,14 +192,13 @@ impl Workspace {
     /// Returns the index of the next unwritten file, if any.
     #[must_use]
     pub fn next_unwritten_index(&self) -> Option<usize> {
-        // Search forward from current
-        for i in (self.current_index + 1)..self.files.len() {
-            if !self.files[i].written {
-                return Some(i);
-            }
-        }
-        // Wrap around from the beginning
-        (0..self.current_index).find(|&i| !self.files[i].written)
+        // Search forward from current, then wrap around from the beginning
+        self.files
+            .iter()
+            .enumerate()
+            .skip(self.current_index + 1)
+            .chain(self.files.iter().enumerate().take(self.current_index))
+            .find_map(|(i, f)| (!f.written).then_some(i))
     }
 
     /// Returns a reference to all file states.

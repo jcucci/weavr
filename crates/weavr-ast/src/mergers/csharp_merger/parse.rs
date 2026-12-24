@@ -261,7 +261,7 @@ fn has_too_many_errors(root: &Node<'_>) -> bool {
         .filter_map(|i| root.child(i))
         .filter(|c| c.kind() == "ERROR" || c.is_error())
         .count();
-    errors * 100 > total * 30
+    u64::try_from(errors).unwrap_or(u64::MAX) * 100 > u64::from(total) * 30
 }
 
 /// Extracts top-level declarations from a root node.

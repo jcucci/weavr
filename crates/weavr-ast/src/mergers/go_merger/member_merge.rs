@@ -45,6 +45,7 @@ fn normalize_whitespace(s: &str) -> String {
 /// - For declarations with the same identity but different content, tries type member merge.
 /// - Disjoint declarations are combined.
 /// - Returns `None` if a conflict is detected that cannot be resolved.
+#[allow(clippy::unnecessary_wraps)]
 pub(super) fn merge_two_way(
     left: &[GoDeclaration],
     right: &[GoDeclaration],
@@ -160,7 +161,7 @@ pub(super) fn merge_two_way(
 }
 
 /// Three-way merge: classifies each identity as unchanged/added/modified/deleted per side.
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::unnecessary_wraps)]
 pub(super) fn merge_three_way(
     base: &[GoDeclaration],
     left: &[GoDeclaration],
