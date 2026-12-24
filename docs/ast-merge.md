@@ -4,16 +4,19 @@ AST merge performs language-aware structural merging, resolving conflicts at the
 
 ## Feature flags
 
+All AST language mergers (`ast-all`) are enabled by default in `weavr-cli`. You can select a subset for smaller builds with `--no-default-features`:
+
 | Flag | Language | Parser |
 |------|----------|--------|
 | `ast-rust` | Rust | syn |
 | `ast-csharp` | C# | tree-sitter |
 | `ast-typescript` | TypeScript | tree-sitter |
 | `ast-go` | Go | tree-sitter |
-| `ast-all` | All of the above | — |
+| `ast-all` | All of the above *(default)* | — |
 
 ```bash
-cargo install weavr-cli --features ast-rust,ast-typescript
+# Install with only Rust and TypeScript AST support
+cargo install weavr-cli --no-default-features --features ast-rust,ast-typescript
 ```
 
 The base `ast` flag is automatically enabled by any language flag.

@@ -12,6 +12,7 @@ use std::process::Command;
 use weavr_vcs::VcsBackend;
 
 /// Returns `true` if the `jj` binary is available on `$PATH`.
+#[cfg(feature = "jj")]
 fn jj_available() -> bool {
     Command::new("jj")
         .arg("--version")

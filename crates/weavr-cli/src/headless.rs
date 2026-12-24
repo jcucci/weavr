@@ -246,7 +246,6 @@ pub(crate) fn try_ai_resolve(
             // AI declined (below confidence threshold)
             apply_fallback(
                 hunk,
-                &provider_name,
                 fallback_strategy,
                 dedupe,
                 fail_on_ambiguous,
@@ -260,7 +259,6 @@ pub(crate) fn try_ai_resolve(
                 eprintln!("weavr: AI error for hunk {}, falling back: {e}", hunk.id.0);
                 apply_fallback(
                     hunk,
-                    &provider_name,
                     fallback_strategy,
                     dedupe,
                     fail_on_ambiguous,
@@ -278,7 +276,6 @@ pub(crate) fn try_ai_resolve(
 #[cfg(feature = "ai")]
 fn apply_fallback(
     hunk: &weavr_core::ConflictHunk,
-    provider_name: &str,
     fallback_strategy: Option<FallbackStrategy>,
     dedupe: bool,
     fail_on_ambiguous: bool,

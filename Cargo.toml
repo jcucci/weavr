@@ -14,7 +14,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.99"
 authors = ["weavr contributors"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/jcucci/weavr"
@@ -26,8 +26,10 @@ categories = ["command-line-utilities", "development-tools"]
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
-all = "warn"
-pedantic = "warn"
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Pedantic lint in Rust 1.99+ flags idiomatic `assert!(vec.is_empty())` in tests
+assert_is_empty = "allow"
 
 [workspace.dependencies]
 # Internal crates
@@ -43,8 +45,8 @@ weavr-jj = { path = "crates/weavr-jj", version = "0.1.0" }
 clap = { version = "4.4", features = ["derive"] }
 
 # TUI dependencies
-ratatui = "0.29"
-crossterm = "0.28"
+ratatui = "0.30"
+crossterm = "0.29"
 
 # Common dependencies
 thiserror = "2.0"
@@ -56,21 +58,21 @@ syntect = "5"
 
 # AI dependencies
 async-trait = "0.1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 humantime-serde = "1"
-toml = "0.8"
+toml = "1"
 directories = "6"
 
 # AST parsing dependencies
-syn = { version = "2", features = ["full", "parsing", "printing"] }
+syn = { version = "3", features = ["full", "parsing", "printing"] }
 quote = "1"
-prettyplease = "0.2"
+prettyplease = "0.3"
 proc-macro2 = "1"
-tree-sitter = "0.24"
-tree-sitter-c-sharp = "0.23"
+tree-sitter = "0.27"
+tree-sitter-c-sharp = "0.25"
 tree-sitter-language = "0.1"
-tree-sitter-go = "0.23"
+tree-sitter-go = "0.25"
 tree-sitter-typescript = "0.23"
 
 [profile.release]

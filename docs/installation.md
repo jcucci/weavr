@@ -2,25 +2,31 @@
 
 ## Prerequisites
 
-- Rust 1.75 or later (install via [rustup](https://rustup.rs/))
+- Rust 1.99 or later (install via [rustup](https://rustup.rs/))
+- A C compiler (`cc`/`gcc`/`clang`, or MSVC Build Tools on Windows) for the default `tree-sitter` AST grammars (`ast-csharp`, `ast-typescript`, `ast-go`). For a pure-Rust build with no C compiler required, use `--no-default-features --features jj,ast-rust`.
 
 ## Install from source
+
+Default installation includes Jujutsu (`jj`) support and all AST language mergers (`ast-all`: Rust, C#, TypeScript, Go):
 
 ```bash
 cargo install weavr-cli
 ```
 
-### With optional features
+### Custom feature flags
 
 ```bash
-# AI-assisted resolution (Claude)
+# Minimal build (no jj, no AST mergers)
+cargo install weavr-cli --no-default-features
+
+# Only Rust and TypeScript AST mergers
+cargo install weavr-cli --no-default-features --features ast-rust,ast-typescript
+
+# Add optional direct AI providers
 cargo install weavr-cli --features ai-claude
 
-# AST-aware merging for Rust and TypeScript
-cargo install weavr-cli --features ast-rust,ast-typescript
-
-# Everything
-cargo install weavr-cli --features ai-all,ast-all
+# Everything (jj, all AST languages, all AI providers)
+cargo install weavr-cli --features ai-all
 ```
 
 See the [feature flags table](../README.md#feature-flags) for all available flags.

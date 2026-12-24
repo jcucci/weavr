@@ -45,6 +45,7 @@ fn normalize_whitespace(s: &str) -> String {
 /// - For declarations with the same identity but different content, tries class member merge.
 /// - Disjoint declarations are combined.
 /// - Returns `None` if a conflict is detected that cannot be resolved.
+#[allow(clippy::unnecessary_wraps)]
 pub(super) fn merge_two_way(
     left: &[CSharpDeclaration],
     right: &[CSharpDeclaration],
@@ -161,7 +162,7 @@ pub(super) fn merge_two_way(
 }
 
 /// Three-way merge: classifies each identity as unchanged/added/modified/deleted per side.
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::unnecessary_wraps)]
 pub(super) fn merge_three_way(
     base: &[CSharpDeclaration],
     left: &[CSharpDeclaration],
@@ -427,10 +428,7 @@ fn merge_namespace_members(
             if source_equal(child, right_child) {
                 merged_children.push(child.clone());
             } else {
-                match try_merge_matching_declarations(child, right_child) {
-                    Some(merged_child) => merged_children.push(merged_child),
-                    None => return None,
-                }
+                merged_children.push(try_merge_matching_declarations(child, right_child)?);
             }
         } else {
             merged_children.push(child.clone());

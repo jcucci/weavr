@@ -11,6 +11,7 @@ use crate::AstError;
 pub(super) fn format_items(items: &[Item]) -> Result<String, AstError> {
     let file = syn::File {
         shebang: None,
+        frontmatter: None,
         attrs: Vec::new(),
         items: items.to_vec(),
     };

@@ -56,8 +56,8 @@ impl AstMerger for GoMerger {
                 ParsedFragment::Declarations(decls) => Some(decls),
                 ParsedFragment::Unparsable => None,
             },
-            |left, right| merge_two_way(left, right),
-            |base, left, right| merge_three_way(base, left, right),
+            merge_two_way,
+            merge_three_way,
             |decls| Ok(format_declarations(decls)),
         )
     }

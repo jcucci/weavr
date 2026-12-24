@@ -420,6 +420,7 @@ mod tests {
         assert_eq!(raw.explanation, Some("Combined both".into()));
 
         // Test conversion to u8 percentage
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let confidence = (raw.confidence * 100.0).round() as u8;
         assert_eq!(confidence, 90);
     }

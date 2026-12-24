@@ -58,9 +58,9 @@ impl AstMerger for RustMerger {
                 ParsedFragment::Items(items) => Some(items),
                 ParsedFragment::Unparsable => None,
             },
-            |left, right| merge_two_way(left, right),
-            |base, left, right| merge_three_way(base, left, right),
-            |items| format_items(items),
+            merge_two_way,
+            merge_three_way,
+            format_items,
         )
     }
 }

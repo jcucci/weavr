@@ -18,7 +18,7 @@ path = "src/main.rs"
 workspace = true
 
 [features]
-default = ["jj"]
+default = ["jj", "ast-all"]
 jj = ["dep:weavr-jj"]
 ai = ["dep:weavr-ai", "dep:tokio"]
 ai-claude = ["ai", "weavr-ai/ai-claude"]
