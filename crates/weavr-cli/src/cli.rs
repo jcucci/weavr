@@ -35,13 +35,13 @@ pub enum Strategy {
     Right,
     /// Accept both sides (combine left then right)
     Both,
-    /// AST-based structural merge (falls back to left when unavailable)
+    /// AST-based structural merge
     Ast,
     /// AI-assisted resolution (requires the `ai` feature)
     Ai,
 }
 
-/// Fallback strategy for AI resolution failures.
+/// Fallback strategy when AST or AI cannot resolve a hunk.
 ///
 /// Unlike [`Strategy`], this only includes strategies that make sense as
 /// fallbacks — `ast` and `ai` are excluded because falling back to the
@@ -170,7 +170,8 @@ pub struct MergeDriverArgs {
     /// Write result to a separate output file instead of overwriting ours
     #[arg(long)]
     pub output: Option<PathBuf>,
-    /// Fallback strategy when AI declines or errors (defaults to left when omitted)
+    /// Fallback strategy when AST or AI cannot resolve a hunk
+    /// (for AST, omitting preserves conflict markers and exits 1; for AI, defaults to left)
     #[arg(long, value_enum)]
     pub fallback_strategy: Option<FallbackStrategy>,
     /// Output format (JSON is written to stderr, not stdout)
@@ -214,13 +215,21 @@ pub struct Cli {
     #[arg(long, requires = "headless")]
     pub dry_run: bool,
 
-    /// Fallback strategy when AI declines or errors (requires --headless)
+    /// Fallback strategy when AST or AI cannot resolve a hunk (requires --headless)
     #[arg(long, value_enum, requires = "headless")]
     pub fallback_strategy: Option<FallbackStrategy>,
 
     /// Exit with code 1 if any hunk cannot be auto-resolved
     #[arg(long, requires = "headless")]
     pub fail_on_ambiguous: bool,
+
+    /// Apply resolved hunks and preserve conflict markers for unresolved hunks (exits 1 if any remain)
+    #[arg(
+        long,
+        requires = "headless",
+        conflicts_with_all = ["fail_on_ambiguous", "fallback_strategy"]
+    )]
+    pub partial: bool,
 
     /// List conflicted files and exit
     #[arg(long)]
@@ -269,6 +278,7 @@ mod tests {
         assert!(!cli.dedupe);
         assert!(!cli.dry_run);
         assert!(!cli.fail_on_ambiguous);
+        assert!(!cli.partial);
         assert!(!cli.list);
         assert!(!cli.check);
         assert!(!cli.quiet);
@@ -307,6 +317,38 @@ mod tests {
         let cli = Cli::parse_from(["weavr", "--headless", "--fail-on-ambiguous"]);
         assert!(cli.headless);
         assert!(cli.fail_on_ambiguous);
+    }
+
+    #[test]
+    fn cli_parse_partial() {
+        let cli = Cli::parse_from(["weavr", "--headless", "--strategy=ast", "--partial"]);
+        assert!(cli.headless);
+        assert_eq!(cli.strategy, Some(Strategy::Ast));
+        assert!(cli.partial);
+    }
+
+    #[test]
+    fn cli_partial_requires_headless() {
+        let result = Cli::try_parse_from(["weavr", "--partial"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn cli_partial_conflicts_with_fail_on_ambiguous() {
+        let result =
+            Cli::try_parse_from(["weavr", "--headless", "--partial", "--fail-on-ambiguous"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn cli_partial_conflicts_with_fallback_strategy() {
+        let result = Cli::try_parse_from([
+            "weavr",
+            "--headless",
+            "--partial",
+            "--fallback-strategy=left",
+        ]);
+        assert!(result.is_err());
     }
 
     #[test]

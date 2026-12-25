@@ -74,21 +74,38 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
             cli::Command::MergeDriver(args) => {
                 let raw_config = config::load_config(cli.config.as_deref())?;
                 let cfg = WeavrConfig::from_raw(&raw_config)?;
+                #[cfg(any(feature = "ast", feature = "ai"))]
+                let effective_strategy = merge_driver::resolve_strategy(args.strategy, &cfg);
+
+                #[cfg(feature = "ast")]
+                let ast_strategy;
+                #[cfg(feature = "ast")]
+                let ast_handle = if effective_strategy == cli::Strategy::Ast {
+                    if cfg.ast.enabled {
+                        ast_strategy = tui::build_ast_strategy(&cfg.ast);
+                        headless::AstHandle::some(&ast_strategy)
+                    } else {
+                        headless::AstHandle::disabled()
+                    }
+                } else {
+                    headless::AstHandle::none()
+                };
+                #[cfg(not(feature = "ast"))]
+                let ast_handle = headless::AstHandle::none();
 
                 #[cfg(feature = "ai")]
                 let ai_built;
                 #[cfg(feature = "ai")]
-                let ai_handle =
-                    if merge_driver::resolve_strategy(args.strategy, &cfg) == cli::Strategy::Ai {
-                        ai_built = validate_and_build_ai(&cfg.ai)?;
-                        headless::AiHandle::some(&ai_built.1, &ai_built.0)
-                    } else {
-                        headless::AiHandle::none()
-                    };
+                let ai_handle = if effective_strategy == cli::Strategy::Ai {
+                    ai_built = validate_and_build_ai(&cfg.ai)?;
+                    headless::AiHandle::some(&ai_built.1, &ai_built.0)
+                } else {
+                    headless::AiHandle::none()
+                };
                 #[cfg(not(feature = "ai"))]
                 let ai_handle = headless::AiHandle::none();
 
-                return merge_driver::run(args, &cfg, &ai_handle);
+                return merge_driver::run(args, &cfg, &ast_handle, &ai_handle);
             }
             cli::Command::Init(args) => {
                 return init::run(args);
@@ -205,9 +222,11 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
         #[cfg(feature = "ast")]
         let ast_strategy;
         #[cfg(feature = "ast")]
-        let ast_handle = {
+        let ast_handle = if config.ast.enabled {
             ast_strategy = tui::build_ast_strategy(&config.ast);
             headless::AstHandle::some(&ast_strategy)
+        } else {
+            headless::AstHandle::disabled()
         };
         #[cfg(not(feature = "ast"))]
         let ast_handle = headless::AstHandle::none();
@@ -227,6 +246,7 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
 
         let is_json = format == OutputFormat::Json;
         let mut json_results: Vec<output::JsonHeadlessFile> = Vec::new();
+        let mut any_unresolved = false;
 
         let strategy_name = match strategy {
             cli::Strategy::Left => "left",
@@ -236,22 +256,42 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
             cli::Strategy::Ai => "ai",
         };
 
+        let ambiguity = if cli.partial {
+            headless::AmbiguityPolicy::PreserveMarkers
+        } else if let Some(fallback) = cli.fallback_strategy {
+            headless::AmbiguityPolicy::Fallback(fallback)
+        } else if config.fail_on_ambiguous {
+            headless::AmbiguityPolicy::Fail
+        } else {
+            headless::AmbiguityPolicy::DefaultLeft
+        };
+
+        // Process all files before writing so errors (such as --fail-on-ambiguous)
+        // never leave earlier files partially modified on disk.
+        let mut results = Vec::with_capacity(files.len());
         for path in &files {
-            let result = headless::process_file(
+            results.push(headless::process_file(
                 path,
                 strategy,
                 config.deduplicate,
                 &ast_handle,
                 &ai_handle,
-                cli.fallback_strategy,
-                config.fail_on_ambiguous,
-            )?;
+                ambiguity,
+            )?);
+        }
+
+        for result in &results {
+            let is_partial = result.is_partial();
+            if is_partial {
+                any_unresolved = true;
+            }
             let written = !cli.dry_run;
 
             if is_json {
                 json_results.push(output::JsonHeadlessFile {
-                    path: path.clone(),
+                    path: result.path.clone(),
                     hunks_resolved: result.hunks_resolved,
+                    unresolved_hunks: result.unresolved_hunks.clone(),
                     strategy: strategy_name.to_string(),
                     written,
                     hunks: result
@@ -260,23 +300,23 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
                         .map(output::JsonHunkResult::from)
                         .collect(),
                 });
-                // Still write the file (or print for dry-run), just suppress text output
+                // Still write the file (or skip for dry-run), just suppress text output
                 if written {
                     std::fs::write(&result.path, &result.output)?;
                 }
             } else {
-                headless::write_or_print(&result, cli.dry_run)?;
+                headless::write_or_print(result, cli.dry_run)?;
             }
 
-            if config.auto_stage && !cli.dry_run {
+            if config.auto_stage && !cli.dry_run && !is_partial {
                 if let Some(ref backend) = backend {
-                    match backend.stage_file(path) {
+                    match backend.stage_file(&result.path) {
                         Ok(()) => {
                             if !is_json {
-                                println!("{}: staged", path.display());
+                                println!("{}: staged", result.path.display());
                             }
                         }
-                        Err(e) => eprintln!("{}: staging failed: {e}", path.display()),
+                        Err(e) => eprintln!("{}: staging failed: {e}", result.path.display()),
                     }
                 }
             }
@@ -286,6 +326,10 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
             output::print_json(&output::JsonHeadlessOutput {
                 results: json_results,
             })?;
+        }
+
+        if any_unresolved {
+            return Ok(exit_codes::UNRESOLVED);
         }
 
         #[cfg(feature = "jj")]

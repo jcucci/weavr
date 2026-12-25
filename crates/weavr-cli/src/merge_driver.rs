@@ -8,14 +8,32 @@ use std::path::Path;
 
 use crate::cli::{FallbackStrategy, MergeDriverArgs, OutputFormat, Strategy};
 use crate::config::WeavrConfig;
-use crate::error::CliError;
+use crate::error::{exit_codes, CliError};
 use crate::headless;
 use crate::output;
+
+/// Context for resolving conflicts in the merge driver.
+struct MergeDriverContext<'a> {
+    strategy: Strategy,
+    deduplicate: bool,
+    fallback_strategy: Option<FallbackStrategy>,
+    ast: &'a headless::AstHandle<'a>,
+    ai: &'a headless::AiHandle<'a>,
+}
+
+/// Outcome of resolving conflicts in the merge driver.
+struct ResolveOutcome {
+    exit_code: i32,
+    hunks_resolved: usize,
+    unresolved_hunks: Vec<u32>,
+    hunk_metadata: Vec<headless::HunkMeta>,
+}
 
 /// Runs the merge driver with the given arguments and configuration.
 pub fn run(
     args: &MergeDriverArgs,
     config: &WeavrConfig,
+    ast: &headless::AstHandle<'_>,
     ai: &headless::AiHandle<'_>,
 ) -> Result<i32, CliError> {
     let format = args.format;
@@ -38,9 +56,10 @@ pub fn run(
         )));
     }
 
-    // Run git merge-file to produce a 3-way merge
+    // Run git merge-file with --diff3 so 3-way base content is preserved for
+    // AST/AI structural merges and any partial conflict markers left behind.
     let output = std::process::Command::new("git")
-        .args(["merge-file", "--stdout"])
+        .args(["merge-file", "--diff3", "--stdout"])
         .arg(&args.ours)
         .arg(&args.base)
         .arg(&args.theirs)
@@ -78,40 +97,41 @@ pub fn run(
                 emit_json(&output::JsonMergeDriverOutput {
                     path: file_path.to_path_buf(),
                     hunks_resolved: 0,
+                    unresolved_hunks: Vec::new(),
                     clean_merge: true,
                     written: true,
                     strategy: None,
                     hunks: Vec::new(),
                 });
             }
-            Ok(0)
+            Ok(exit_codes::SUCCESS)
         }
-        Some(1) => {
-            // Exit code 1 means conflicts remain — resolve them
-            let fallback = args.fallback_strategy.or(Some(FallbackStrategy::Left));
-            let (code, hunks_resolved, hunk_metadata) = resolve_conflicts(
-                &merged,
-                output_path,
-                file_path,
+        Some(1..=127) => {
+            // Exit code 1..=127 means conflicts remain (git merge-file returns conflict count)
+            let ctx = MergeDriverContext {
                 strategy,
-                config.deduplicate,
+                deduplicate: config.deduplicate,
+                fallback_strategy: args.fallback_strategy,
+                ast,
                 ai,
-                fallback,
-            )?;
+            };
+            let outcome = resolve_conflicts(&merged, output_path, file_path, &ctx)?;
             if format == OutputFormat::Json {
                 emit_json(&output::JsonMergeDriverOutput {
                     path: file_path.to_path_buf(),
-                    hunks_resolved,
+                    hunks_resolved: outcome.hunks_resolved,
+                    unresolved_hunks: outcome.unresolved_hunks,
                     clean_merge: false,
                     written: true,
                     strategy: Some(strategy_name(strategy).to_string()),
-                    hunks: hunk_metadata
+                    hunks: outcome
+                        .hunk_metadata
                         .iter()
                         .map(output::JsonHunkResult::from)
                         .collect(),
                 });
             }
-            Ok(code)
+            Ok(outcome.exit_code)
         }
         other => {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -145,17 +165,88 @@ pub(crate) fn resolve_strategy(cli_strategy: Option<Strategy>, config: &WeavrCon
     config.default_strategy
 }
 
+/// Resolves a single hunk according to the merge driver context.
+fn resolve_hunk(
+    hunk: &weavr_core::ConflictHunk,
+    file_path: &Path,
+    ctx: &MergeDriverContext<'_>,
+    hunk_metadata: &mut Vec<headless::HunkMeta>,
+) -> Result<headless::HunkDecision, CliError> {
+    match ctx.strategy {
+        Strategy::Left => {
+            hunk_metadata.push(headless::HunkMeta {
+                hunk_id: hunk.id.0,
+                strategy: "left".into(),
+                provider: None,
+                confidence: None,
+                explanation: None,
+                note: None,
+            });
+            Ok(headless::HunkDecision::Resolved(
+                weavr_core::Resolution::accept_left(hunk),
+            ))
+        }
+        Strategy::Right => {
+            hunk_metadata.push(headless::HunkMeta {
+                hunk_id: hunk.id.0,
+                strategy: "right".into(),
+                provider: None,
+                confidence: None,
+                explanation: None,
+                note: None,
+            });
+            Ok(headless::HunkDecision::Resolved(
+                weavr_core::Resolution::accept_right(hunk),
+            ))
+        }
+        Strategy::Both => {
+            hunk_metadata.push(headless::HunkMeta {
+                hunk_id: hunk.id.0,
+                strategy: "both".into(),
+                provider: None,
+                confidence: None,
+                explanation: None,
+                note: None,
+            });
+            let options = weavr_core::AcceptBothOptions {
+                order: weavr_core::BothOrder::LeftThenRight,
+                deduplicate: ctx.deduplicate,
+                trim_whitespace: false,
+            };
+            Ok(headless::HunkDecision::Resolved(
+                weavr_core::Resolution::accept_both(hunk, &options),
+            ))
+        }
+        Strategy::Ast => {
+            let ambiguity = match ctx.fallback_strategy {
+                Some(fb) => headless::AmbiguityPolicy::Fallback(fb),
+                None => headless::AmbiguityPolicy::PreserveMarkers,
+            };
+            Ok(headless::try_ast_resolve(
+                file_path,
+                hunk,
+                ctx.ast,
+                ambiguity,
+                ctx.deduplicate,
+                hunk_metadata,
+            ))
+        }
+        Strategy::Ai => {
+            let ambiguity = headless::AmbiguityPolicy::Fallback(
+                ctx.fallback_strategy.unwrap_or(FallbackStrategy::Left),
+            );
+            headless::try_ai_resolve(hunk, ctx.ai, ambiguity, ctx.deduplicate, hunk_metadata)
+        }
+    }
+}
+
 /// Parses conflicted content, applies the strategy, and writes the result.
-/// Returns `(exit_code, hunks_resolved, hunk_metadata)`.
 fn resolve_conflicts(
     content: &str,
     dest_path: &Path,
     file_path: &Path,
-    strategy: Strategy,
-    deduplicate: bool,
-    ai: &headless::AiHandle<'_>,
-    fallback_strategy: Option<FallbackStrategy>,
-) -> Result<(i32, usize, Vec<headless::HunkMeta>), CliError> {
+    ctx: &MergeDriverContext<'_>,
+) -> Result<ResolveOutcome, CliError> {
     let display_path = file_path.to_path_buf();
 
     let mut session = weavr_core::MergeSession::from_conflicted(content, display_path)?;
@@ -164,74 +255,34 @@ fn resolve_conflicts(
     if hunks.is_empty() {
         // No conflict markers found — write as-is
         std::fs::write(dest_path, content)?;
-        return Ok((0, 0, Vec::new()));
+        return Ok(ResolveOutcome {
+            exit_code: exit_codes::SUCCESS,
+            hunks_resolved: 0,
+            unresolved_hunks: Vec::new(),
+            hunk_metadata: Vec::new(),
+        });
     }
 
     let mut hunk_metadata = Vec::new();
 
     for hunk in &hunks {
-        let resolution = match strategy {
-            Strategy::Left => {
-                hunk_metadata.push(headless::HunkMeta {
-                    hunk_id: hunk.id.0,
-                    strategy: "left".into(),
-                    provider: None,
-                    confidence: None,
-                    explanation: None,
-                    note: None,
-                });
-                weavr_core::Resolution::accept_left(hunk)
-            }
-            Strategy::Right => {
-                hunk_metadata.push(headless::HunkMeta {
-                    hunk_id: hunk.id.0,
-                    strategy: "right".into(),
-                    provider: None,
-                    confidence: None,
-                    explanation: None,
-                    note: None,
-                });
-                weavr_core::Resolution::accept_right(hunk)
-            }
-            Strategy::Both => {
-                hunk_metadata.push(headless::HunkMeta {
-                    hunk_id: hunk.id.0,
-                    strategy: "both".into(),
-                    provider: None,
-                    confidence: None,
-                    explanation: None,
-                    note: None,
-                });
-                let options = weavr_core::AcceptBothOptions {
-                    order: weavr_core::BothOrder::LeftThenRight,
-                    deduplicate,
-                    trim_whitespace: false,
-                };
-                weavr_core::Resolution::accept_both(hunk, &options)
-            }
-            Strategy::Ast => {
-                // AST not available in merge driver context — fall back to left
-                hunk_metadata.push(headless::HunkMeta {
-                    hunk_id: hunk.id.0,
-                    strategy: "left".into(),
-                    provider: None,
-                    confidence: None,
-                    explanation: None,
-                    note: Some("AST unavailable in merge driver, used fallback".into()),
-                });
-                weavr_core::Resolution::accept_left(hunk)
-            }
-            Strategy::Ai => headless::try_ai_resolve(
-                hunk,
-                ai,
-                fallback_strategy,
-                deduplicate,
-                false, // fail_on_ambiguous: merge driver should always produce output
-                &mut hunk_metadata,
-            )?,
-        };
+        if let headless::HunkDecision::Resolved(resolution) =
+            resolve_hunk(hunk, file_path, ctx, &mut hunk_metadata)?
+        {
+            session.set_resolution(hunk.id, resolution)?;
+        }
+    }
 
-        session.set_resolution(hunk.id, resolution)?;
+    if !session.is_fully_resolved() {
+        let unresolved_hunks: Vec<u32> = session.unresolved_hunks().iter().map(|id| id.0).collect();
+        let partial = session.apply_partial()?;
+        std::fs::write(dest_path, &partial.content)?;
+        return Ok(ResolveOutcome {
+            exit_code: exit_codes::UNRESOLVED,
+            hunks_resolved: partial.summary.resolved_hunks,
+            unresolved_hunks,
+            hunk_metadata,
+        });
     }
 
     session.apply()?;
@@ -240,7 +291,12 @@ fn resolve_conflicts(
 
     let hunks_resolved = result.summary.resolved_hunks;
     std::fs::write(dest_path, &result.content)?;
-    Ok((0, hunks_resolved, hunk_metadata))
+    Ok(ResolveOutcome {
+        exit_code: exit_codes::SUCCESS,
+        hunks_resolved,
+        unresolved_hunks: Vec::new(),
+        hunk_metadata,
+    })
 }
 
 #[cfg(test)]
@@ -257,28 +313,47 @@ right content
 after
 ";
 
+    fn run_resolve(
+        content: &str,
+        ours: &Path,
+        file_path: &Path,
+        strategy: Strategy,
+        fallback_strategy: Option<FallbackStrategy>,
+        ast: &headless::AstHandle<'_>,
+    ) -> Result<ResolveOutcome, CliError> {
+        let ai = headless::AiHandle::none();
+        let ctx = MergeDriverContext {
+            strategy,
+            deduplicate: false,
+            fallback_strategy,
+            ast,
+            ai: &ai,
+        };
+        resolve_conflicts(content, ours, file_path, &ctx)
+    }
+
     #[test]
     fn resolve_conflicts_with_left_strategy() {
         let dir = tempfile::tempdir().unwrap();
         let ours = dir.path().join("ours.txt");
         std::fs::write(&ours, "placeholder").unwrap();
 
-        let (code, hunks, metadata) = resolve_conflicts(
+        let outcome = run_resolve(
             CONFLICTED,
             &ours,
             &ours,
             Strategy::Left,
-            false,
-            &headless::AiHandle::none(),
             None,
+            &headless::AstHandle::none(),
         )
         .unwrap();
 
-        assert_eq!(code, 0);
-        assert_eq!(hunks, 1);
-        assert_eq!(metadata.len(), 1);
-        assert_eq!(metadata[0].strategy, "left");
-        assert!(metadata[0].provider.is_none());
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.hunks_resolved, 1);
+        assert!(outcome.unresolved_hunks.is_empty());
+        assert_eq!(outcome.hunk_metadata.len(), 1);
+        assert_eq!(outcome.hunk_metadata[0].strategy, "left");
+        assert!(outcome.hunk_metadata[0].provider.is_none());
         let result = std::fs::read_to_string(&ours).unwrap();
         assert!(result.contains("left content"));
         assert!(!result.contains("right content"));
@@ -291,20 +366,19 @@ after
         let ours = dir.path().join("ours.txt");
         std::fs::write(&ours, "placeholder").unwrap();
 
-        let (code, _hunks, metadata) = resolve_conflicts(
+        let outcome = run_resolve(
             CONFLICTED,
             &ours,
             &ours,
             Strategy::Right,
-            false,
-            &headless::AiHandle::none(),
             None,
+            &headless::AstHandle::none(),
         )
         .unwrap();
 
-        assert_eq!(code, 0);
-        assert_eq!(metadata.len(), 1);
-        assert_eq!(metadata[0].strategy, "right");
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.hunk_metadata.len(), 1);
+        assert_eq!(outcome.hunk_metadata[0].strategy, "right");
         let result = std::fs::read_to_string(&ours).unwrap();
         assert!(result.contains("right content"));
         assert!(!result.contains("left content"));
@@ -316,20 +390,19 @@ after
         let ours = dir.path().join("ours.txt");
         std::fs::write(&ours, "placeholder").unwrap();
 
-        let (code, _hunks, metadata) = resolve_conflicts(
+        let outcome = run_resolve(
             CONFLICTED,
             &ours,
             &ours,
             Strategy::Both,
-            false,
-            &headless::AiHandle::none(),
             None,
+            &headless::AstHandle::none(),
         )
         .unwrap();
 
-        assert_eq!(code, 0);
-        assert_eq!(metadata.len(), 1);
-        assert_eq!(metadata[0].strategy, "both");
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.hunk_metadata.len(), 1);
+        assert_eq!(outcome.hunk_metadata[0].strategy, "both");
         let result = std::fs::read_to_string(&ours).unwrap();
         assert!(result.contains("left content"));
         assert!(result.contains("right content"));
@@ -342,22 +415,123 @@ after
         std::fs::write(&ours, "placeholder").unwrap();
 
         let clean = "no conflicts here\n";
-        let (code, hunks, metadata) = resolve_conflicts(
+        let outcome = run_resolve(
             clean,
             &ours,
             &ours,
             Strategy::Left,
-            false,
-            &headless::AiHandle::none(),
             None,
+            &headless::AstHandle::none(),
         )
         .unwrap();
 
-        assert_eq!(code, 0);
-        assert_eq!(hunks, 0);
-        assert!(metadata.is_empty());
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.hunks_resolved, 0);
+        assert!(outcome.hunk_metadata.is_empty());
         let result = std::fs::read_to_string(&ours).unwrap();
         assert_eq!(result, clean);
+    }
+
+    #[test]
+    fn resolve_conflicts_ast_preserves_markers_when_no_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = dir.path().join("ours.txt");
+        std::fs::write(&ours, "placeholder").unwrap();
+
+        let outcome = run_resolve(
+            CONFLICTED,
+            &ours,
+            &ours,
+            Strategy::Ast,
+            None,
+            &headless::AstHandle::none(),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.exit_code, exit_codes::UNRESOLVED);
+        assert_eq!(outcome.hunks_resolved, 0);
+        assert_eq!(outcome.unresolved_hunks, vec![0]);
+        assert_eq!(outcome.hunk_metadata[0].strategy, "unresolved");
+        let result = std::fs::read_to_string(&ours).unwrap();
+        assert!(result.contains("<<<<<<<"));
+        assert!(result.contains("left content"));
+        assert!(result.contains("right content"));
+    }
+
+    #[test]
+    fn resolve_conflicts_ast_uses_explicit_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = dir.path().join("ours.txt");
+        std::fs::write(&ours, "placeholder").unwrap();
+
+        let outcome = run_resolve(
+            CONFLICTED,
+            &ours,
+            &ours,
+            Strategy::Ast,
+            Some(FallbackStrategy::Right),
+            &headless::AstHandle::none(),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.exit_code, exit_codes::SUCCESS);
+        assert_eq!(outcome.hunks_resolved, 1);
+        assert!(outcome.unresolved_hunks.is_empty());
+        assert_eq!(outcome.hunk_metadata[0].strategy, "right");
+        let result = std::fs::read_to_string(&ours).unwrap();
+        assert!(result.contains("right content"));
+        assert!(!result.contains("<<<<<<<"));
+    }
+
+    #[cfg(feature = "ast-rust")]
+    #[test]
+    fn resolve_conflicts_ast_rust_full_and_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = dir.path().join("tmp_ours");
+        std::fs::write(&ours, "placeholder").unwrap();
+
+        let ast_strategy = crate::tui::build_ast_strategy(&weavr_ast::AstConfig::default());
+        let ast_handle = headless::AstHandle::some(&ast_strategy);
+
+        let mixed = "\
+<<<<<<< ours
+use std::collections::HashMap;
+use std::io;
+=======
+use std::collections::HashMap;
+use std::path::PathBuf;
+>>>>>>> theirs
+
+<<<<<<< ours
+fn greet() -> &'static str { \"hello\" }
+=======
+fn greet() -> &'static str { \"world\" }
+>>>>>>> theirs
+";
+
+        // Pass `.rs` via file_path (%P) even though dest_path has no extension
+        let outcome = run_resolve(
+            mixed,
+            &ours,
+            Path::new("src/lib.rs"),
+            Strategy::Ast,
+            None,
+            &ast_handle,
+        )
+        .unwrap();
+
+        assert_eq!(outcome.exit_code, exit_codes::UNRESOLVED);
+        assert_eq!(outcome.hunks_resolved, 1);
+        assert_eq!(outcome.unresolved_hunks, vec![1]);
+        assert_eq!(outcome.hunk_metadata[0].strategy, "ast_merged");
+        assert_eq!(outcome.hunk_metadata[1].strategy, "unresolved");
+
+        let result = std::fs::read_to_string(&ours).unwrap();
+        assert!(result.contains("std::io"));
+        assert!(result.contains("std::path::PathBuf"));
+        assert!(result.contains("<<<<<<< ours"));
+        assert!(result.contains("\"hello\""));
+        assert!(result.contains("\"world\""));
     }
 
     #[test]
@@ -383,21 +557,20 @@ after
         let ours = dir.path().join("ours.txt");
         std::fs::write(&ours, "placeholder").unwrap();
 
-        let (code, hunks, metadata) = resolve_conflicts(
+        let outcome = run_resolve(
             CONFLICTED,
             &ours,
             &ours,
             Strategy::Ai,
-            false,
-            &headless::AiHandle::none(),
             Some(FallbackStrategy::Left),
+            &headless::AstHandle::none(),
         )
         .unwrap();
 
-        assert_eq!(code, 0);
-        assert_eq!(hunks, 1);
-        assert_eq!(metadata.len(), 1);
-        assert!(metadata[0].note.is_some());
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.hunks_resolved, 1);
+        assert_eq!(outcome.hunk_metadata.len(), 1);
+        assert!(outcome.hunk_metadata[0].note.is_some());
         let result = std::fs::read_to_string(&ours).unwrap();
         assert!(result.contains("left content"));
         assert!(!result.contains("right content"));
@@ -410,14 +583,13 @@ after
         let ours = dir.path().join("ours.txt");
         std::fs::write(&ours, "placeholder").unwrap();
 
-        let result = resolve_conflicts(
+        let result = run_resolve(
             CONFLICTED,
             &ours,
             &ours,
             Strategy::Ai,
-            false,
-            &headless::AiHandle::none(),
             Some(FallbackStrategy::Left),
+            &headless::AstHandle::none(),
         );
 
         assert!(result.is_err());
@@ -428,6 +600,7 @@ after
         let output = output::JsonMergeDriverOutput {
             path: std::path::PathBuf::from("test.rs"),
             hunks_resolved: 1,
+            unresolved_hunks: vec![],
             clean_merge: false,
             written: true,
             strategy: Some("left".to_string()),
@@ -435,6 +608,7 @@ after
         };
         let json = serde_json::to_value(&output).unwrap();
         assert_eq!(json["strategy"], "left");
+        assert_eq!(json["unresolved_hunks"], serde_json::json!([]));
     }
 
     #[test]
@@ -442,6 +616,7 @@ after
         let output = output::JsonMergeDriverOutput {
             path: std::path::PathBuf::from("test.rs"),
             hunks_resolved: 0,
+            unresolved_hunks: vec![],
             clean_merge: true,
             written: true,
             strategy: None,
@@ -466,7 +641,12 @@ after
             log_file: Some(std::path::PathBuf::from("/tmp/weavr.log")),
         };
         let config = test_config(Strategy::Left);
-        let result = run(&args, &config, &headless::AiHandle::none());
+        let result = run(
+            &args,
+            &config,
+            &headless::AstHandle::none(),
+            &headless::AiHandle::none(),
+        );
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(err.contains("--log-file requires --format=json"));

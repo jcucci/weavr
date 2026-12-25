@@ -36,6 +36,7 @@ pub struct JsonHeadlessOutput {
 pub struct JsonHeadlessFile {
     pub path: PathBuf,
     pub hunks_resolved: usize,
+    pub unresolved_hunks: Vec<u32>,
     pub strategy: String,
     pub written: bool,
     pub hunks: Vec<JsonHunkResult>,
@@ -61,6 +62,7 @@ pub struct JsonHunkResult {
 pub struct JsonMergeDriverOutput {
     pub path: PathBuf,
     pub hunks_resolved: usize,
+    pub unresolved_hunks: Vec<u32>,
     pub clean_merge: bool,
     pub written: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

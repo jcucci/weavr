@@ -9,7 +9,7 @@ use crate::cli::{OutputFormat, ResolveArgs};
 use crate::config::WeavrConfig;
 use crate::discovery;
 use crate::error::{exit_codes, CliError};
-use crate::headless::{AiHandle, HunkMeta};
+use crate::headless::{AiHandle, AstHandle, HunkMeta};
 use crate::output::{self, JsonHunkResult, JsonResolveFile, JsonResolveOutput};
 
 use weavr_core::{AcceptBothOptions, HunkId, MergeSession, Resolution};
@@ -37,6 +37,7 @@ enum ResolutionStrategy {
     Right,
     Both,
     Manual,
+    Ast,
     Ai,
 }
 
@@ -107,9 +108,11 @@ struct BuildResult {
 
 /// Builds Resolution objects from the input entries, borrowing hunks immutably.
 fn build_resolutions(
+    path: &std::path::Path,
     input: &ResolveInput,
     session: &MergeSession,
     both_options: &AcceptBothOptions,
+    ast: &AstHandle<'_>,
     ai: &AiHandle<'_>,
 ) -> Result<BuildResult, CliError> {
     let hunks = session.hunks();
@@ -128,6 +131,7 @@ fn build_resolutions(
             ResolutionStrategy::Right => "right",
             ResolutionStrategy::Both => "both",
             ResolutionStrategy::Manual => "manual",
+            ResolutionStrategy::Ast => "ast",
             ResolutionStrategy::Ai => "ai",
         };
 
@@ -144,11 +148,17 @@ fn build_resolutions(
                 })?;
                 Resolution::manual(text.clone())
             }
+            ResolutionStrategy::Ast => {
+                resolve_ast_hunk(path, hunk, entry.hunk_id, ast, &mut hunk_metadata)?
+            }
             ResolutionStrategy::Ai => resolve_ai_hunk(hunk, entry.hunk_id, ai, &mut hunk_metadata)?,
         };
 
-        // AI strategy pushes its own metadata inside resolve_ai_hunk
-        if !matches!(entry.strategy, ResolutionStrategy::Ai) {
+        // AST and AI strategies push their own metadata inside their helpers
+        if !matches!(
+            entry.strategy,
+            ResolutionStrategy::Ast | ResolutionStrategy::Ai
+        ) {
             hunk_metadata.push(HunkMeta {
                 hunk_id: entry.hunk_id,
                 strategy: strategy_name.into(),
@@ -167,6 +177,47 @@ fn build_resolutions(
         resolutions: result,
         hunk_metadata,
     })
+}
+
+/// Attempts AST resolution for a single hunk in the resolve subcommand.
+#[cfg(feature = "ast")]
+fn resolve_ast_hunk(
+    path: &std::path::Path,
+    hunk: &weavr_core::ConflictHunk,
+    hunk_id: u32,
+    ast: &AstHandle<'_>,
+    metadata: &mut Vec<HunkMeta>,
+) -> Result<Resolution, CliError> {
+    match ast.try_resolve(hunk, path) {
+        crate::headless::AstAttempt::Resolved(resolution) => {
+            metadata.push(HunkMeta {
+                hunk_id,
+                strategy: "ast_merged".into(),
+                provider: None,
+                confidence: resolution.metadata.confidence,
+                explanation: resolution.metadata.notes.clone(),
+                note: None,
+            });
+            Ok(resolution)
+        }
+        crate::headless::AstAttempt::Unresolved(reason) => Err(CliError::InvalidArgs(format!(
+            "hunk_id {hunk_id}: {reason}"
+        ))),
+    }
+}
+
+/// Stub when `ast` feature is disabled — returns a clear error.
+#[cfg(not(feature = "ast"))]
+fn resolve_ast_hunk(
+    _path: &std::path::Path,
+    _hunk: &weavr_core::ConflictHunk,
+    _hunk_id: u32,
+    _ast: &AstHandle<'_>,
+    _metadata: &mut Vec<HunkMeta>,
+) -> Result<Resolution, CliError> {
+    Err(CliError::InvalidArgs(
+        "\"strategy\": \"ast\" requires the 'ast' feature (compile with --features ast-all or a language feature such as ast-rust)".into(),
+    ))
 }
 
 /// Attempts AI resolution for a single hunk in the resolve subcommand.
@@ -215,6 +266,7 @@ fn resolve_file(
     input: &ResolveInput,
     both_options: &AcceptBothOptions,
     fail_on_ambiguous: bool,
+    ast: &AstHandle<'_>,
     ai: &AiHandle<'_>,
 ) -> Result<FileResolveResult, CliError> {
     let content = std::fs::read_to_string(path).map_err(|e| {
@@ -231,7 +283,7 @@ fn resolve_file(
 
     validate_input(input, &hunk_ids, path, fail_on_ambiguous)?;
 
-    let build_result = build_resolutions(input, &session, both_options, ai)?;
+    let build_result = build_resolutions(path, input, &session, both_options, ast, ai)?;
     for (hunk_id, resolution) in build_result.resolutions {
         session.set_resolution(hunk_id, resolution)?;
     }
@@ -269,11 +321,35 @@ pub fn run(args: &ResolveArgs, config: &WeavrConfig) -> Result<i32, CliError> {
         ..AcceptBothOptions::default()
     };
 
-    // Check if any resolution uses the AI strategy
+    // Check if any resolution uses the AST or AI strategy
+    let uses_ast = input
+        .resolutions
+        .iter()
+        .any(|e| matches!(e.strategy, ResolutionStrategy::Ast));
     let uses_ai = input
         .resolutions
         .iter()
         .any(|e| matches!(e.strategy, ResolutionStrategy::Ai));
+
+    // Build AST handle if needed
+    #[cfg(feature = "ast")]
+    let ast_strategy_obj;
+    #[cfg(feature = "ast")]
+    let ast_handle = if uses_ast {
+        if !config.ast.enabled {
+            return Err(CliError::InvalidArgs(
+                "\"strategy\": \"ast\" requires [ast] enabled=true in config".into(),
+            ));
+        }
+        ast_strategy_obj = crate::tui::build_ast_strategy(&config.ast);
+        AstHandle::some(&ast_strategy_obj)
+    } else {
+        AstHandle::none()
+    };
+    #[cfg(not(feature = "ast"))]
+    let ast_handle = AstHandle::none();
+    #[cfg(not(feature = "ast"))]
+    let _ = uses_ast;
 
     // Build AI handle if needed
     #[cfg(feature = "ai")]
@@ -297,7 +373,9 @@ pub fn run(args: &ResolveArgs, config: &WeavrConfig) -> Result<i32, CliError> {
     #[cfg(not(feature = "ai"))]
     let ai_handle = AiHandle::none();
     #[cfg(not(feature = "ai"))]
-    let _ = (uses_ai, config);
+    let _ = uses_ai;
+    #[cfg(all(not(feature = "ai"), not(feature = "ast")))]
+    let _ = config;
 
     let backend = if args.auto_stage && !args.dry_run {
         let b = discovery::discover_backend(args.vcs);
@@ -318,6 +396,7 @@ pub fn run(args: &ResolveArgs, config: &WeavrConfig) -> Result<i32, CliError> {
             &input,
             &both_options,
             args.fail_on_ambiguous,
+            &ast_handle,
             &ai_handle,
         )?;
 
@@ -804,5 +883,127 @@ mod tests {
             assert!(result.contains("fn foo() { 1 }"));
             assert!(!result.contains("<<<<<<<"));
         }
+    }
+
+    #[test]
+    fn parse_ast_strategy_json() {
+        let json = r#"{
+            "resolutions": [
+                {"hunk_id": 0, "strategy": "ast"}
+            ]
+        }"#;
+        let input: ResolveInput = serde_json::from_str(json).unwrap();
+        assert_eq!(input.resolutions.len(), 1);
+        assert!(matches!(
+            input.resolutions[0].strategy,
+            ResolutionStrategy::Ast
+        ));
+    }
+
+    #[cfg(feature = "ast-rust")]
+    #[test]
+    fn resolve_ast_strategy_merges_rust_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lib.rs");
+        let content = "\
+<<<<<<< HEAD
+use std::collections::HashMap;
+use std::io;
+=======
+use std::collections::HashMap;
+use std::path::PathBuf;
+>>>>>>> branch
+";
+        std::fs::write(&file, content).unwrap();
+
+        let resolutions = make_resolutions_json(r#"{"hunk_id": 0, "strategy": "ast"}"#);
+
+        let args = ResolveArgs {
+            files: vec![file.clone()],
+            resolutions: resolutions.path().to_path_buf(),
+            dry_run: false,
+            fail_on_ambiguous: false,
+            dedupe: false,
+            auto_stage: false,
+            vcs: crate::cli::VcsChoice::Auto,
+            format: OutputFormat::Text,
+        };
+        let code = run(&args, &default_config()).unwrap();
+        assert_eq!(code, exit_codes::SUCCESS);
+
+        let result = std::fs::read_to_string(&file).unwrap();
+        assert!(result.contains("std::io"));
+        assert!(result.contains("std::path::PathBuf"));
+        assert!(!result.contains("<<<<<<<"));
+    }
+
+    #[cfg(feature = "ast")]
+    #[test]
+    fn resolve_ast_strategy_errors_on_unresolvable_hunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, conflict_content()).unwrap();
+
+        let resolutions = make_resolutions_json(r#"{"hunk_id": 0, "strategy": "ast"}"#);
+
+        let args = ResolveArgs {
+            files: vec![file],
+            resolutions: resolutions.path().to_path_buf(),
+            dry_run: true,
+            fail_on_ambiguous: false,
+            dedupe: false,
+            auto_stage: false,
+            vcs: crate::cli::VcsChoice::Auto,
+            format: OutputFormat::Text,
+        };
+        let err = run(&args, &default_config()).unwrap_err().to_string();
+        assert!(err.contains("hunk_id 0"), "{err}");
+    }
+
+    #[cfg(feature = "ast")]
+    #[test]
+    fn resolve_ast_strategy_errors_when_disabled_in_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lib.rs");
+        std::fs::write(&file, conflict_content()).unwrap();
+
+        let resolutions = make_resolutions_json(r#"{"hunk_id": 0, "strategy": "ast"}"#);
+
+        let args = ResolveArgs {
+            files: vec![file],
+            resolutions: resolutions.path().to_path_buf(),
+            dry_run: true,
+            fail_on_ambiguous: false,
+            dedupe: false,
+            auto_stage: false,
+            vcs: crate::cli::VcsChoice::Auto,
+            format: OutputFormat::Text,
+        };
+        let mut config = default_config();
+        config.ast.enabled = false;
+        let err = run(&args, &config).unwrap_err().to_string();
+        assert!(err.contains("requires [ast] enabled=true"), "{err}");
+    }
+
+    #[cfg(not(feature = "ast"))]
+    #[test]
+    fn resolve_ast_strategy_without_feature_errors() {
+        let mut conflict = NamedTempFile::new().unwrap();
+        write!(conflict, "{}", conflict_content()).unwrap();
+
+        let resolutions = make_resolutions_json(r#"{"hunk_id": 0, "strategy": "ast"}"#);
+
+        let args = ResolveArgs {
+            files: vec![conflict.path().to_path_buf()],
+            resolutions: resolutions.path().to_path_buf(),
+            dry_run: true,
+            fail_on_ambiguous: false,
+            dedupe: false,
+            auto_stage: false,
+            vcs: crate::cli::VcsChoice::Auto,
+            format: OutputFormat::Text,
+        };
+        let err = run(&args, &default_config()).unwrap_err().to_string();
+        assert!(err.contains("requires the 'ast' feature"), "{err}");
     }
 }
