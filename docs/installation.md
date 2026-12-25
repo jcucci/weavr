@@ -22,6 +22,9 @@ cargo install weavr-cli --no-default-features
 # Only Rust and TypeScript AST mergers
 cargo install weavr-cli --no-default-features --features ast-rust,ast-typescript
 
+# Add optional stdio MCP server (`weavr mcp`, zero extra dependencies)
+cargo install weavr-cli --features mcp
+
 # Add optional legacy direct AI providers (standalone mode without an external coding agent)
 cargo install weavr-cli --features ai-claude
 

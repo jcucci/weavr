@@ -38,7 +38,7 @@ weavr ships a portable [Agent Skill](skills/weavr/SKILL.md) (`skills/weavr/SKILL
 npx skills add jcucci/weavr
 ```
 
-Or copy/symlink `skills/weavr` directly into your harness's skills directory (`.agents/skills/weavr`, `.claude/skills/weavr`, `.codex/skills/weavr`, `.cursor/skills/weavr`, or `.gemini/skills/weavr`). See [AI integration](docs/ai.md#portable-agent-skill) for details.
+Or copy/symlink `skills/weavr` directly into your harness's skills directory (`.agents/skills/weavr`, `.claude/skills/weavr`, `.codex/skills/weavr`, `.cursor/skills/weavr`, or `.gemini/skills/weavr`). CLI + `SKILL.md` is the default, zero-idle-context workflow for shell-capable agents; for sandboxed or IDE hosts with strict shell approval, weavr also offers an optional feature-gated stdio MCP server (`cargo install weavr-cli --features mcp`, then `weavr mcp`). See [AI integration](docs/ai.md#optional-stdio-mcp-server-weavr-mcp) for details.
 
 ## Features
 
@@ -64,6 +64,7 @@ weavr uses Cargo feature flags for optional integrations:
 | `ast-csharp` | C# AST merge (tree-sitter) |
 | `ast-typescript` | TypeScript AST merge (tree-sitter) |
 | `ast-go` | Go AST merge (tree-sitter) |
+| `mcp` | Optional stdio MCP server (`weavr mcp`, zero extra dependencies) |
 | `ai-claude` | Claude direct API provider *(optional, legacy)* |
 | `ai-openai` | OpenAI direct API provider *(optional, legacy)* |
 | `ai-local` | Local model direct API provider — Ollama *(optional, legacy)* |

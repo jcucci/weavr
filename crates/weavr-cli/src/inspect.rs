@@ -1,6 +1,6 @@
 //! Inspect subcommand — dumps structured conflict data as JSON.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
 use weavr_core::{detect_language, MergeSession};
 
@@ -37,91 +37,12 @@ fn build_ast_preview(
     }
 }
 
-/// A target file to inspect: `(display_path, read_path)`.
-struct InspectTarget {
-    /// Path emitted in JSON output (valid relative to CWD).
-    display_path: PathBuf,
-    /// Concrete filesystem path to read.
-    read_path: PathBuf,
-}
-
-/// Computes `target` relative to `base` when both share a root prefix.
-fn relative_path(target: &Path, base: &Path) -> Option<PathBuf> {
-    let target_comps: Vec<Component<'_>> = target.components().collect();
-    let base_comps: Vec<Component<'_>> = base.components().collect();
-
-    let common = target_comps
-        .iter()
-        .zip(base_comps.iter())
-        .take_while(|(a, b)| a == b)
-        .count();
-
-    if common == 0 {
-        return None;
-    }
-
-    let mut rel = PathBuf::new();
-    for _ in common..base_comps.len() {
-        rel.push("..");
-    }
-    for comp in &target_comps[common..] {
-        rel.push(comp.as_os_str());
-    }
-    Some(rel)
-}
-
-/// Resolves the list of files to inspect.
-///
-/// When auto-discovering via VCS, each file is read from `backend.root().join(rel)`
-/// (never probing CWD first, avoiding decoy same-name files) and emitted as a path
-/// valid from the current working directory so downstream `weavr resolve` invocations
-/// work from any subdirectory.
-fn resolve_inspect_targets(args: &InspectArgs) -> Result<Vec<InspectTarget>, CliError> {
-    if args.files.is_empty() {
-        let backend = discovery::discover_backend(args.vcs)
-            .ok_or(CliError::Vcs(weavr_vcs::VcsError::NotInRepo))?;
-        let root = backend.root().to_path_buf();
-        let files = discovery::discover_conflicted_files(backend.as_ref())?;
-        let cwd_canon = std::env::current_dir()
-            .ok()
-            .and_then(|d| std::fs::canonicalize(d).ok());
-
-        let targets = files
-            .into_iter()
-            .map(|rel| {
-                let read_path = root.join(&rel);
-                let display_path = cwd_canon
-                    .as_deref()
-                    .and_then(|cwd| {
-                        let abs = std::fs::canonicalize(&read_path).ok()?;
-                        relative_path(&abs, cwd)
-                    })
-                    .unwrap_or(rel);
-                InspectTarget {
-                    display_path,
-                    read_path,
-                }
-            })
-            .collect();
-        Ok(targets)
-    } else {
-        Ok(args
-            .files
-            .iter()
-            .map(|p| InspectTarget {
-                display_path: p.clone(),
-                read_path: p.clone(),
-            })
-            .collect())
-    }
-}
-
 /// Inspects the resolved files and builds the structured JSON output.
 pub(crate) fn inspect_files(
     args: &InspectArgs,
     config: Option<&WeavrConfig>,
 ) -> Result<JsonInspectOutput, CliError> {
-    let targets = resolve_inspect_targets(args)?;
+    let targets = discovery::resolve_target_paths(&args.files, args.vcs)?;
 
     #[cfg(feature = "ast")]
     let ast_strategy_obj;
@@ -214,6 +135,7 @@ mod tests {
     use super::*;
     use crate::cli::VcsChoice;
     use std::io::Write;
+    use std::path::PathBuf;
     use tempfile::NamedTempFile;
 
     #[cfg(feature = "ast-rust")]

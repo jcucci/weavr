@@ -33,6 +33,8 @@ ast-csharp = ["ast", "weavr-ast/csharp"]
 ast-typescript = ["ast", "weavr-ast/typescript"]
 ast-go = ["ast", "weavr-ast/go"]
 ast-all = ["ast-rust", "ast-csharp", "ast-typescript", "ast-go"]
+# Optional stdio MCP server (`weavr mcp`) with zero extra dependencies
+mcp = []
 
 [dependencies]
 weavr-core.workspace = true

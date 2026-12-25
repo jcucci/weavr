@@ -10,12 +10,54 @@ use weavr_core::{
     ResolveInput,
 };
 
-use crate::cli::{OutputFormat, ResolveArgs};
+use crate::cli::{OutputFormat, ResolveArgs, VcsChoice};
 use crate::config::WeavrConfig;
 use crate::discovery;
 use crate::error::{exit_codes, CliError};
 use crate::headless::{AiHandle, AstHandle, HunkMeta};
 use crate::output::{self, JsonHunkResult, JsonResolveFile, JsonResolveOutput};
+
+/// Options controlling programmatic resolution and proposal validation.
+#[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct ResolveOptions {
+    pub dry_run: bool,
+    pub fail_on_ambiguous: bool,
+    pub dedupe: bool,
+    pub auto_stage: bool,
+    pub vcs: VcsChoice,
+}
+
+impl From<&ResolveArgs> for ResolveOptions {
+    fn from(args: &ResolveArgs) -> Self {
+        Self {
+            dry_run: args.dry_run,
+            fail_on_ambiguous: args.fail_on_ambiguous,
+            dedupe: args.dedupe,
+            auto_stage: args.auto_stage,
+            vcs: args.vcs,
+        }
+    }
+}
+
+/// Outcome of applying resolutions across one or more target files.
+pub(crate) struct ResolveOutcome {
+    pub files: Vec<FileResolveResult>,
+    pub json: JsonResolveOutput,
+    pub any_unresolved: bool,
+    pub staged_paths: Vec<PathBuf>,
+    pub warnings: Vec<String>,
+}
+
+/// Outcome of validating resolutions and writing a proposals manifest for TUI review.
+#[cfg(any(feature = "mcp", test))]
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct WriteProposalsOutcome {
+    pub proposals_path: PathBuf,
+    pub proposals_written: bool,
+    pub review_command: String,
+    pub results: Vec<JsonResolveFile>,
+}
 
 /// Reads the resolutions JSON from a file path or stdin (`-`).
 pub(crate) fn read_resolutions(path: &Path) -> Result<ResolveInput, CliError> {
@@ -101,14 +143,14 @@ struct PreparedFile<'a> {
 }
 
 /// Result of resolving a single file in memory (before writing to disk).
-struct FileResolveResult {
-    path: PathBuf,
-    output_content: String,
-    total_hunks: usize,
-    resolved_hunks: usize,
-    unresolved: Vec<u32>,
-    is_fully_resolved: bool,
-    hunk_metadata: Vec<HunkMeta>,
+pub(crate) struct FileResolveResult {
+    pub path: PathBuf,
+    pub output_content: String,
+    pub total_hunks: usize,
+    pub resolved_hunks: usize,
+    pub unresolved: Vec<u32>,
+    pub is_fully_resolved: bool,
+    pub hunk_metadata: Vec<HunkMeta>,
 }
 
 /// Reads, parses, and validates a file's hunks, hashes, and entry requirements
@@ -422,7 +464,7 @@ fn stage_temp_file(target: &Path, content: &str) -> Result<PathBuf, std::io::Err
 
 /// Stages all modified files into sibling temp files first (rolling back all temp files
 /// if any stage fails), then renames each temp file onto its target path.
-fn commit_files_atomically(writes: &[(&Path, &str)]) -> Result<(), std::io::Error> {
+pub(crate) fn commit_files_atomically(writes: &[(&Path, &str)]) -> Result<(), std::io::Error> {
     let mut staged: Vec<(PathBuf, &Path)> = Vec::with_capacity(writes.len());
 
     for &(target, content) in writes {
@@ -449,15 +491,17 @@ fn commit_files_atomically(writes: &[(&Path, &str)]) -> Result<(), std::io::Erro
     Ok(())
 }
 
-/// Runs the `resolve` subcommand.
-#[allow(clippy::too_many_lines)]
-pub fn run(args: &ResolveArgs, config: &WeavrConfig) -> Result<i32, CliError> {
-    let input = read_resolutions(&args.resolutions)?;
-    let targets = resolve_targets(&input, &args.files)?;
-    let is_json = args.format == OutputFormat::Json;
+/// Validates all targets and executes resolutions in memory without writing to disk.
+pub(crate) fn evaluate_resolutions(
+    input: &ResolveInput,
+    cli_files: &[PathBuf],
+    options: ResolveOptions,
+    config: &WeavrConfig,
+) -> Result<Vec<FileResolveResult>, CliError> {
+    let targets = resolve_targets(input, cli_files)?;
 
     let both_options = AcceptBothOptions {
-        deduplicate: args.dedupe,
+        deduplicate: options.dedupe,
         ..AcceptBothOptions::default()
     };
 
@@ -522,7 +566,7 @@ pub fn run(args: &ResolveArgs, config: &WeavrConfig) -> Result<i32, CliError> {
     let mut prepared_files = Vec::with_capacity(targets.len());
     let mut seen_canonical: HashSet<PathBuf> = HashSet::with_capacity(targets.len());
     for (path, entries) in targets {
-        let prepared = prepare_file(path, entries, args.fail_on_ambiguous)?;
+        let prepared = prepare_file(path, entries, options.fail_on_ambiguous)?;
         let canonical =
             std::fs::canonicalize(&prepared.path).unwrap_or_else(|_| prepared.path.clone());
         if !seen_canonical.insert(canonical) {
@@ -545,8 +589,20 @@ pub fn run(args: &ResolveArgs, config: &WeavrConfig) -> Result<i32, CliError> {
         )?);
     }
 
-    // Phase 2: All validations succeeded — commit writes atomically, then stage and output.
-    if !args.dry_run {
+    Ok(resolved_files)
+}
+
+/// Evaluates, validates, and (unless `dry_run`) atomically writes resolutions to disk.
+pub(crate) fn apply_resolutions(
+    input: &ResolveInput,
+    cli_files: &[PathBuf],
+    options: ResolveOptions,
+    config: &WeavrConfig,
+) -> Result<ResolveOutcome, CliError> {
+    let resolved_files = evaluate_resolutions(input, cli_files, options, config)?;
+
+    // Phase 2: All validations succeeded — commit writes atomically, then stage.
+    if !options.dry_run {
         let writes: Vec<(&Path, &str)> = resolved_files
             .iter()
             .filter(|r| r.resolved_hunks > 0)
@@ -555,18 +611,19 @@ pub fn run(args: &ResolveArgs, config: &WeavrConfig) -> Result<i32, CliError> {
         commit_files_atomically(&writes)?;
     }
 
-    let backend = if args.auto_stage && !args.dry_run {
-        let b = discovery::discover_backend(args.vcs);
+    let mut warnings = Vec::new();
+    let backend = if options.auto_stage && !options.dry_run {
+        let b = discovery::discover_backend(options.vcs);
         if b.is_none() {
-            eprintln!("weavr: VCS backend not found, staging disabled");
+            warnings.push("weavr: VCS backend not found, staging disabled".into());
         }
         b
     } else {
         None
     };
 
-    let multiple_files = resolved_files.len() > 1;
-    let mut json_results: Vec<JsonResolveFile> = Vec::new();
+    let mut staged_paths = Vec::new();
+    let mut json_results = Vec::with_capacity(resolved_files.len());
     let mut any_unresolved = false;
 
     for result in &resolved_files {
@@ -574,17 +631,183 @@ pub fn run(args: &ResolveArgs, config: &WeavrConfig) -> Result<i32, CliError> {
             any_unresolved = true;
         }
 
-        let written = !args.dry_run && result.resolved_hunks > 0;
+        let written = !options.dry_run && result.resolved_hunks > 0;
 
-        if args.dry_run {
-            if !is_json {
+        if options.auto_stage && written && result.is_fully_resolved {
+            if let Some(ref backend) = backend {
+                match backend.stage_file(&result.path) {
+                    Ok(()) => staged_paths.push(result.path.clone()),
+                    Err(e) => {
+                        warnings.push(format!("{}: staging failed: {e}", result.path.display()));
+                    }
+                }
+            }
+        }
+
+        json_results.push(JsonResolveFile {
+            path: result.path.clone(),
+            total_hunks: result.total_hunks,
+            resolved_hunks: result.resolved_hunks,
+            unresolved_hunks: result.unresolved.clone(),
+            written,
+            hunks: result
+                .hunk_metadata
+                .iter()
+                .map(JsonHunkResult::from)
+                .collect(),
+        });
+    }
+
+    Ok(ResolveOutcome {
+        files: resolved_files,
+        json: JsonResolveOutput {
+            results: json_results,
+        },
+        any_unresolved,
+        staged_paths,
+        warnings,
+    })
+}
+
+/// Canonicalizes a path that may not yet exist by canonicalizing its parent directory
+/// and re-attaching its file name.
+#[cfg(any(feature = "mcp", test))]
+fn canonical_or_parent_joined(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return Some(canon);
+    }
+    let file_name = path.file_name()?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canon_parent = std::fs::canonicalize(parent).ok()?;
+    Some(canon_parent.join(file_name))
+}
+
+/// Quotes a path for POSIX shell display when it contains spaces or shell metacharacters.
+#[cfg(any(feature = "mcp", test))]
+fn format_shell_path(path: &Path) -> String {
+    let raw = path.display().to_string();
+    let is_safe = !raw.is_empty()
+        && raw.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'.' | b'_' | b'/' | b'-' | b':' | b'@' | b'+' | b'=')
+        });
+    if is_safe {
+        raw
+    } else {
+        format!("'{}'", raw.replace('\'', "'\\''"))
+    }
+}
+
+/// Validates a multi-file resolution manifest against disk in memory and writes
+/// it atomically to `output_path` for TUI review (`weavr --proposals`), without
+/// modifying any conflicted source files.
+#[cfg(any(feature = "mcp", test))]
+pub(crate) fn write_proposals(
+    manifest: &weavr_core::ResolutionManifest,
+    output_path: &Path,
+    options: ResolveOptions,
+    config: &WeavrConfig,
+) -> Result<WriteProposalsOutcome, CliError> {
+    if output_path.as_os_str().is_empty() || output_path.as_os_str() == "-" {
+        return Err(CliError::InvalidArgs(
+            "proposals_path must be a non-empty file path (not '-')".into(),
+        ));
+    }
+
+    if options.auto_stage {
+        return Err(CliError::InvalidArgs(
+            "auto_stage cannot be combined with proposals_path".into(),
+        ));
+    }
+
+    manifest
+        .validate()
+        .map_err(|e| CliError::InvalidArgs(e.to_string()))?;
+
+    let input = ResolveInput::Manifest(manifest.clone());
+    let eval_options = ResolveOptions {
+        dry_run: true,
+        auto_stage: false,
+        ..options
+    };
+    let resolved_files = evaluate_resolutions(&input, &[], eval_options, config)?;
+
+    let output_canon = canonical_or_parent_joined(output_path);
+    for resolved in &resolved_files {
+        let same_path = output_path == resolved.path
+            || output_canon
+                .as_deref()
+                .zip(std::fs::canonicalize(&resolved.path).ok())
+                .is_some_and(|(a, b)| a == b);
+        if same_path {
+            return Err(CliError::InvalidArgs(format!(
+                "proposals_path '{}' cannot overwrite conflicted target file '{}'",
+                output_path.display(),
+                resolved.path.display()
+            )));
+        }
+    }
+
+    let proposals_written = !options.dry_run;
+    if proposals_written {
+        let mut serialized = serde_json::to_string_pretty(manifest)
+            .map_err(|e| CliError::InvalidArgs(format!("failed to serialize proposals: {e}")))?;
+        serialized.push('\n');
+        commit_files_atomically(&[(output_path, &serialized)])?;
+    }
+
+    let results = resolved_files
+        .iter()
+        .map(|result| JsonResolveFile {
+            path: result.path.clone(),
+            total_hunks: result.total_hunks,
+            resolved_hunks: result.resolved_hunks,
+            unresolved_hunks: result.unresolved.clone(),
+            written: false,
+            hunks: result
+                .hunk_metadata
+                .iter()
+                .map(JsonHunkResult::from)
+                .collect(),
+        })
+        .collect();
+
+    Ok(WriteProposalsOutcome {
+        proposals_path: output_path.to_path_buf(),
+        proposals_written,
+        review_command: format!("weavr --proposals {}", format_shell_path(output_path)),
+        results,
+    })
+}
+
+/// Runs the `resolve` subcommand.
+pub fn run(args: &ResolveArgs, config: &WeavrConfig) -> Result<i32, CliError> {
+    let input = read_resolutions(&args.resolutions)?;
+    let options = ResolveOptions::from(args);
+    let outcome = apply_resolutions(&input, &args.files, options, config)?;
+    let is_json = args.format == OutputFormat::Json;
+
+    for warning in &outcome.warnings {
+        eprintln!("{warning}");
+    }
+
+    if is_json {
+        output::print_json(&outcome.json)?;
+    } else {
+        let multiple_files = outcome.files.len() > 1;
+        let staged_set: HashSet<&Path> =
+            outcome.staged_paths.iter().map(PathBuf::as_path).collect();
+
+        for result in &outcome.files {
+            if args.dry_run {
                 if multiple_files {
                     println!("=== {} ===", result.path.display());
                 }
                 print!("{}", result.output_content);
-            }
-        } else if !is_json {
-            if result.resolved_hunks == 0 {
+            } else if result.resolved_hunks == 0 {
                 println!("{}: unchanged (0 hunks resolved)", result.path.display());
             } else if result.is_fully_resolved {
                 println!(
@@ -600,44 +823,14 @@ pub fn run(args: &ResolveArgs, config: &WeavrConfig) -> Result<i32, CliError> {
                     result.total_hunks
                 );
             }
-        }
 
-        if args.auto_stage && written && result.is_fully_resolved {
-            if let Some(ref backend) = backend {
-                match backend.stage_file(&result.path) {
-                    Ok(()) => {
-                        if !is_json {
-                            println!("{}: staged", result.path.display());
-                        }
-                    }
-                    Err(e) => eprintln!("{}: staging failed: {e}", result.path.display()),
-                }
+            if staged_set.contains(result.path.as_path()) {
+                println!("{}: staged", result.path.display());
             }
         }
-
-        if is_json {
-            json_results.push(JsonResolveFile {
-                path: result.path.clone(),
-                total_hunks: result.total_hunks,
-                resolved_hunks: result.resolved_hunks,
-                unresolved_hunks: result.unresolved.clone(),
-                written,
-                hunks: result
-                    .hunk_metadata
-                    .iter()
-                    .map(JsonHunkResult::from)
-                    .collect(),
-            });
-        }
     }
 
-    if is_json {
-        output::print_json(&JsonResolveOutput {
-            results: json_results,
-        })?;
-    }
-
-    Ok(if any_unresolved && args.fail_on_ambiguous {
+    Ok(if outcome.any_unresolved && args.fail_on_ambiguous {
         exit_codes::UNRESOLVED
     } else {
         exit_codes::SUCCESS

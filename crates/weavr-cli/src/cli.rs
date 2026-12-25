@@ -16,6 +16,8 @@ pub enum OutputFormat {
 
 /// VCS backend selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+#[cfg_attr(feature = "mcp", derive(serde::Deserialize))]
+#[cfg_attr(feature = "mcp", serde(rename_all = "lowercase"))]
 pub enum VcsChoice {
     /// Auto-detect (tries jj first, then git)
     #[default]
@@ -68,6 +70,18 @@ pub enum Command {
     Inspect(InspectArgs),
     /// Apply per-hunk resolutions from a JSON manifest (for coding agents and scripts)
     Resolve(ResolveArgs),
+    /// Run a stdio MCP server exposing conflict tools over JSON-RPC 2.0
+    #[cfg(feature = "mcp")]
+    Mcp(McpArgs),
+}
+
+/// Arguments for the `mcp` subcommand.
+#[cfg(feature = "mcp")]
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    /// Default VCS backend when a tool call omits the `vcs` argument
+    #[arg(long, value_enum, default_value_t = VcsChoice::Auto)]
+    pub vcs: VcsChoice,
 }
 
 /// Arguments for the `resolve` subcommand.
@@ -872,6 +886,28 @@ mod tests {
             assert_eq!(args.files.len(), 2);
         } else {
             panic!("expected Resolve command");
+        }
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn cli_parse_mcp_defaults() {
+        let cli = Cli::parse_from(["weavr", "mcp"]);
+        if let Some(Command::Mcp(args)) = cli.command {
+            assert_eq!(args.vcs, VcsChoice::Auto);
+        } else {
+            panic!("expected Mcp command");
+        }
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn cli_parse_mcp_vcs_override() {
+        let cli = Cli::parse_from(["weavr", "mcp", "--vcs", "git"]);
+        if let Some(Command::Mcp(args)) = cli.command {
+            assert_eq!(args.vcs, VcsChoice::Git);
+        } else {
+            panic!("expected Mcp command");
         }
     }
 }

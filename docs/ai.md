@@ -124,6 +124,48 @@ See [CLI reference](cli.md) and [TUI usage](tui.md#proposal-review---proposals) 
 - **Transparent**: Confidence scores and rationales are surfaced in both the TUI and JSON logs.
 - **Deterministic**: Applying a manifest produces identical, replayable output.
 
+## Optional Stdio MCP Server (`weavr mcp`)
+
+When compiled with `--features mcp`, weavr exposes a lightweight, synchronous stdio MCP server (`weavr mcp`) over newline-delimited JSON-RPC 2.0. It adds **zero extra crate dependencies** and **zero async/tokio overhead**, and delegates directly to the same internal service layer as the CLI.
+
+### Choosing CLI + Skill vs. MCP
+
+| Integration | Best for | Trade-offs |
+|-------------|----------|------------|
+| **CLI + `SKILL.md` (default)** | Coding agents with shell access (Claude Code, Codex, Antigravity, Gemini CLI, Cursor, OpenCode) | Near-zero idle context cost (skill loads only when conflicts appear), works in the default binary, no server process |
+| **Stdio MCP (`--features mcp`)** | Sandboxed / IDE agents with strict shell-approval policies, or hosts that prefer typed JSON Schema tool calls | Tool schemas occupy context while the server is configured; `readOnlyHint: true` lets hosts auto-approve inspection without shell prompts, and multiline `manual` code passes as typed JSON without shell-quoting pitfalls |
+
+### Build and configure
+
+```bash
+cargo install weavr-cli --features mcp
+```
+
+Add weavr to your MCP host configuration (for example, Claude Desktop, Cursor, or IDE MCP settings):
+
+```json
+{
+  "mcpServers": {
+    "weavr": {
+      "command": "weavr",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Pass `["mcp", "--vcs", "git"]` (or `"jj"`) if you want a fixed default VCS backend in colocated repositories.
+
+### Exposed MCP tools
+
+| Tool | Annotations | Purpose |
+|------|-------------|---------|
+| `list_conflicts` | `readOnlyHint: true`, `idempotentHint: true` | Discover conflicted files via Git or `jj` |
+| `inspect_conflicts` | `readOnlyHint: true`, `idempotentHint: true` | Return structured hunks, 16-char `content_hash`, surrounding context, and optional deterministic AST merge previews |
+| `ast_merge_conflicts` | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true` | Run deterministic AST structural pre-pass (`partial: true` by default; supports `dry_run`) |
+| `apply_resolutions` | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false` | Validate and apply hash-guarded per-hunk resolutions atomically (`dry_run`, `fail_on_ambiguous`, `dedupe`, `auto_stage`), or pass `proposals_path` to write a `version: 1` manifest for `weavr --proposals` TUI review without modifying conflicted source files |
+| `check_conflicts` | `readOnlyHint: true`, `idempotentHint: true` | Verify zero conflict markers remain across specified or VCS-discovered files |
+
 ---
 
 ## Direct API Providers (`weavr-ai` — Optional Legacy Standalone Mode)

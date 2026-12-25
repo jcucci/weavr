@@ -53,8 +53,10 @@ pub struct HunkMeta {
 
 /// Result of headless processing for a single file.
 pub struct HeadlessResult {
-    /// Path to the processed file.
+    /// Display path of the processed file (valid relative to CWD).
     pub path: PathBuf,
+    /// Concrete filesystem path to write back to.
+    pub write_path: PathBuf,
     /// Total number of conflict hunks in the file.
     pub total_hunks: usize,
     /// Number of hunks that were resolved.
@@ -214,6 +216,7 @@ impl<'a> AiHandle<'a> {
 }
 
 /// Runs headless merge on a single file.
+#[cfg(test)]
 pub fn process_file(
     path: &Path,
     strategy: Strategy,
@@ -222,8 +225,100 @@ pub fn process_file(
     ai: &AiHandle<'_>,
     ambiguity: AmbiguityPolicy,
 ) -> Result<HeadlessResult, CliError> {
-    let content = std::fs::read_to_string(path)?;
-    let mut session = weavr_core::MergeSession::from_conflicted(&content, path.to_path_buf())?;
+    process_file_at(path, path, strategy, dedupe, ast, ai, ambiguity)
+}
+
+/// Resolves a single hunk under the chosen headless strategy.
+#[allow(clippy::too_many_arguments)]
+fn resolve_single_hunk(
+    display_path: &Path,
+    hunk: &weavr_core::ConflictHunk,
+    strategy: Strategy,
+    dedupe: bool,
+    ast: &AstHandle<'_>,
+    ai: &AiHandle<'_>,
+    ambiguity: AmbiguityPolicy,
+    hunk_metadata: &mut Vec<HunkMeta>,
+) -> Result<HunkDecision, CliError> {
+    match strategy {
+        Strategy::Left => {
+            hunk_metadata.push(HunkMeta {
+                hunk_id: hunk.id.0,
+                strategy: "left".into(),
+                provider: None,
+                confidence: None,
+                explanation: None,
+                rationale: None,
+                note: None,
+            });
+            Ok(HunkDecision::Resolved(weavr_core::Resolution::accept_left(
+                hunk,
+            )))
+        }
+        Strategy::Right => {
+            hunk_metadata.push(HunkMeta {
+                hunk_id: hunk.id.0,
+                strategy: "right".into(),
+                provider: None,
+                confidence: None,
+                explanation: None,
+                rationale: None,
+                note: None,
+            });
+            Ok(HunkDecision::Resolved(
+                weavr_core::Resolution::accept_right(hunk),
+            ))
+        }
+        Strategy::Both => {
+            hunk_metadata.push(HunkMeta {
+                hunk_id: hunk.id.0,
+                strategy: "both".into(),
+                provider: None,
+                confidence: None,
+                explanation: None,
+                rationale: None,
+                note: None,
+            });
+            let options = weavr_core::AcceptBothOptions {
+                order: weavr_core::BothOrder::LeftThenRight,
+                deduplicate: dedupe,
+                trim_whitespace: false,
+            };
+            Ok(HunkDecision::Resolved(weavr_core::Resolution::accept_both(
+                hunk, &options,
+            )))
+        }
+        Strategy::Ast => Ok(try_ast_resolve(
+            display_path,
+            hunk,
+            ast,
+            ambiguity,
+            dedupe,
+            hunk_metadata,
+        )),
+        Strategy::Ai => try_ai_resolve(hunk, ai, ambiguity, dedupe, hunk_metadata),
+    }
+}
+
+/// Runs headless merge on a single file read from `read_path` and reported as `display_path`.
+pub fn process_file_at(
+    read_path: &Path,
+    display_path: &Path,
+    strategy: Strategy,
+    dedupe: bool,
+    ast: &AstHandle<'_>,
+    ai: &AiHandle<'_>,
+    ambiguity: AmbiguityPolicy,
+) -> Result<HeadlessResult, CliError> {
+    let content = std::fs::read_to_string(read_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            CliError::FileNotFound(display_path.to_path_buf())
+        } else {
+            CliError::Io(e)
+        }
+    })?;
+    let mut session =
+        weavr_core::MergeSession::from_conflicted(&content, display_path.to_path_buf())?;
 
     let hunks: Vec<_> = session.hunks().to_vec();
     let total_hunks = hunks.len();
@@ -231,7 +326,8 @@ pub fn process_file(
     // Handle files without conflicts (already clean)
     if hunks.is_empty() {
         return Ok(HeadlessResult {
-            path: path.to_path_buf(),
+            path: display_path.to_path_buf(),
+            write_path: read_path.to_path_buf(),
             total_hunks: 0,
             hunks_resolved: 0,
             unresolved_hunks: Vec::new(),
@@ -243,54 +339,16 @@ pub fn process_file(
     let mut hunk_metadata = Vec::new();
 
     for hunk in &hunks {
-        let decision = match strategy {
-            Strategy::Left => {
-                hunk_metadata.push(HunkMeta {
-                    hunk_id: hunk.id.0,
-                    strategy: "left".into(),
-                    provider: None,
-                    confidence: None,
-                    explanation: None,
-                    rationale: None,
-                    note: None,
-                });
-                HunkDecision::Resolved(weavr_core::Resolution::accept_left(hunk))
-            }
-            Strategy::Right => {
-                hunk_metadata.push(HunkMeta {
-                    hunk_id: hunk.id.0,
-                    strategy: "right".into(),
-                    provider: None,
-                    confidence: None,
-                    explanation: None,
-                    rationale: None,
-                    note: None,
-                });
-                HunkDecision::Resolved(weavr_core::Resolution::accept_right(hunk))
-            }
-            Strategy::Both => {
-                hunk_metadata.push(HunkMeta {
-                    hunk_id: hunk.id.0,
-                    strategy: "both".into(),
-                    provider: None,
-                    confidence: None,
-                    explanation: None,
-                    rationale: None,
-                    note: None,
-                });
-                let options = weavr_core::AcceptBothOptions {
-                    order: weavr_core::BothOrder::LeftThenRight,
-                    deduplicate: dedupe,
-                    trim_whitespace: false,
-                };
-                HunkDecision::Resolved(weavr_core::Resolution::accept_both(hunk, &options))
-            }
-            Strategy::Ast => {
-                try_ast_resolve(path, hunk, ast, ambiguity, dedupe, &mut hunk_metadata)
-            }
-            Strategy::Ai => try_ai_resolve(hunk, ai, ambiguity, dedupe, &mut hunk_metadata)?,
-        };
-
+        let decision = resolve_single_hunk(
+            display_path,
+            hunk,
+            strategy,
+            dedupe,
+            ast,
+            ai,
+            ambiguity,
+            &mut hunk_metadata,
+        )?;
         if let HunkDecision::Resolved(resolution) = decision {
             session.set_resolution(hunk.id, resolution)?;
         }
@@ -303,7 +361,8 @@ pub fn process_file(
         }
         let partial = session.apply_partial()?;
         return Ok(HeadlessResult {
-            path: path.to_path_buf(),
+            path: display_path.to_path_buf(),
+            write_path: read_path.to_path_buf(),
             total_hunks,
             hunks_resolved: partial.summary.resolved_hunks,
             unresolved_hunks: unresolved,
@@ -317,7 +376,8 @@ pub fn process_file(
     let result = session.complete()?;
 
     Ok(HeadlessResult {
-        path: path.to_path_buf(),
+        path: display_path.to_path_buf(),
+        write_path: read_path.to_path_buf(),
         total_hunks,
         hunks_resolved: result.summary.resolved_hunks,
         unresolved_hunks: Vec::new(),
@@ -512,29 +572,25 @@ impl From<&HunkMeta> for crate::output::JsonHunkResult {
     }
 }
 
-/// Writes the result to the file or prints it for dry-run.
-pub fn write_or_print(result: &HeadlessResult, dry_run: bool) -> Result<(), CliError> {
+/// Prints a headless result in text format (file writes are already committed).
+pub fn print_result(result: &HeadlessResult, dry_run: bool) {
     if dry_run {
         println!("=== {} ===", result.path.display());
         print!("{}", result.output);
+    } else if result.is_partial() {
+        println!(
+            "{}: partially resolved ({}/{} hunks)",
+            result.path.display(),
+            result.hunks_resolved,
+            result.total_hunks
+        );
     } else {
-        std::fs::write(&result.path, &result.output)?;
-        if result.is_partial() {
-            println!(
-                "{}: partially resolved ({}/{} hunks)",
-                result.path.display(),
-                result.hunks_resolved,
-                result.total_hunks
-            );
-        } else {
-            println!(
-                "{}: {} hunks resolved",
-                result.path.display(),
-                result.hunks_resolved
-            );
-        }
+        println!(
+            "{}: {} hunks resolved",
+            result.path.display(),
+            result.hunks_resolved
+        );
     }
-    Ok(())
 }
 
 #[cfg(test)]
