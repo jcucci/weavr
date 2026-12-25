@@ -10,6 +10,7 @@ use crate::ai;
 use crate::ast;
 use crate::input::{Dialog, EditSubMode, FileListMode, InputMode};
 use crate::keybindings::Action;
+use crate::proposal;
 use crate::{App, KEY_SEQUENCE_TIMEOUT};
 
 /// Polls for an event with the given timeout.
@@ -139,7 +140,7 @@ fn dispatch_action(app: &mut App, action: Action) {
         Action::CycleFocus => app.cycle_focus(),
         Action::CycleFocusBack => app.cycle_focus_back(),
         Action::FocusResult => {
-            // Context-sensitive: accept AST or AI suggestion if present, else focus result
+            // Context-sensitive: accept AST, AI, or external proposal if present, else focus result
             if app
                 .current_hunk()
                 .is_some_and(|h| app.ast_state().has_suggestion_for(h.id))
@@ -150,6 +151,10 @@ fn dispatch_action(app: &mut App, action: Action) {
                 .is_some_and(|h| app.ai_state().has_suggestion_for(h.id))
             {
                 ai::accept_suggestion(app);
+            } else if proposal::current_unresolved_hunk_id(app)
+                .is_some_and(|id| app.proposal_state().has_any_for(id))
+            {
+                proposal::accept_proposal(app);
             } else {
                 app.focus_result();
             }
@@ -185,17 +190,21 @@ fn dispatch_action(app: &mut App, action: Action) {
         Action::AiSuggest => ai::request_suggestion(app),
         Action::AiSuggestAll => ai::request_all_suggestions(app),
         Action::AiExplainOrHelp => {
-            let has_suggestion = app
+            let has_ai_suggestion = app
                 .current_hunk()
                 .is_some_and(|h| app.ai_state().has_suggestion_for(h.id));
-            if has_suggestion || app.ai_state().is_loading() {
+            let has_proposal = proposal::current_unresolved_hunk_id(app)
+                .is_some_and(|id| app.proposal_state().has_any_for(id));
+            if has_ai_suggestion || app.ai_state().is_loading() {
                 ai::request_explanation(app);
+            } else if has_proposal {
+                proposal::show_explanation(app);
             } else {
                 app.show_help();
             }
         }
         Action::DismissAiSuggestion => {
-            // Dismiss AST suggestion first (if present), then AI suggestion
+            // Dismiss AST suggestion first, then AI suggestion, then external proposal
             if app
                 .current_hunk()
                 .is_some_and(|h| app.ast_state().has_suggestion_for(h.id))
@@ -206,6 +215,10 @@ fn dispatch_action(app: &mut App, action: Action) {
                 .is_some_and(|h| app.ai_state().has_suggestion_for(h.id))
             {
                 ai::dismiss_suggestion(app);
+            } else if proposal::current_unresolved_hunk_id(app)
+                .is_some_and(|id| app.proposal_state().has_any_for(id))
+            {
+                proposal::dismiss_proposal(app);
             }
         }
 
@@ -233,36 +246,35 @@ fn handle_command_mode(app: &mut App, key: KeyEvent) {
     }
 }
 
+/// Handles close and vertical scroll keys for scrollable modal overlays.
+fn handle_scrollable_dialog_key(
+    app: &mut App,
+    key: KeyEvent,
+    scroll_down: fn(&mut App, usize),
+    scroll_up: fn(&mut App, usize),
+) {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q' | '?') => app.close_dialog(),
+        KeyCode::Char('j') | KeyCode::Down => scroll_down(app, 1),
+        KeyCode::Char('k') | KeyCode::Up => scroll_up(app, 1),
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => scroll_down(app, 10),
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => scroll_up(app, 10),
+        KeyCode::PageDown => scroll_down(app, 10),
+        KeyCode::PageUp => scroll_up(app, 10),
+        _ => {}
+    }
+}
+
 /// Handles key events in dialog mode.
 fn handle_dialog_mode(app: &mut App, key: KeyEvent) {
     // Check which dialog is active
     match app.active_dialog() {
-        Some(Dialog::Help(_)) => {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q' | '?') => app.close_dialog(),
-                // Scroll: j/Down = 1 line, k/Up = 1 line
-                KeyCode::Char('j') | KeyCode::Down => {
-                    crate::dialog::help_scroll_down(app, 1);
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    crate::dialog::help_scroll_up(app, 1);
-                }
-                // Scroll: Ctrl+d/PageDown = half page, Ctrl+u/PageUp = half page
-                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    crate::dialog::help_scroll_down(app, 10);
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    crate::dialog::help_scroll_up(app, 10);
-                }
-                KeyCode::PageDown => {
-                    crate::dialog::help_scroll_down(app, 10);
-                }
-                KeyCode::PageUp => {
-                    crate::dialog::help_scroll_up(app, 10);
-                }
-                _ => {}
-            }
-        }
+        Some(Dialog::Help(_)) => handle_scrollable_dialog_key(
+            app,
+            key,
+            crate::dialog::help_scroll_down,
+            crate::dialog::help_scroll_up,
+        ),
         Some(Dialog::AcceptBothOptions(_)) => {
             // AcceptBoth options dialog
             match key.code {
@@ -280,6 +292,12 @@ fn handle_dialog_mode(app: &mut App, key: KeyEvent) {
                 _ => {}
             }
         }
+        Some(Dialog::ProposalExplanation(_)) => handle_scrollable_dialog_key(
+            app,
+            key,
+            crate::dialog::proposal_explanation_scroll_down,
+            crate::dialog::proposal_explanation_scroll_up,
+        ),
         Some(Dialog::StagingPrompt) => match key.code {
             KeyCode::Char('y' | 'Y') => crate::dialog::confirm_staging(app),
             KeyCode::Char('n' | 'N') | KeyCode::Esc => crate::dialog::deny_staging(app),
@@ -1148,6 +1166,253 @@ mod tests {
         handle_event(&mut app, &k);
         if let Some(Dialog::FileList(state)) = app.active_dialog() {
             assert_eq!(state.selected_index, 0);
+        }
+    }
+
+    // --- External proposal review keybinding tests ---
+
+    fn setup_proposal_app() -> App {
+        use std::path::PathBuf;
+        use weavr_core::{HunkId, ManifestStrategy, MergeSession, Resolution};
+
+        let content = concat!(
+            "before\n",
+            "<<<<<<< HEAD\nours1\n=======\ntheirs1\n>>>>>>> branch\n",
+            "middle\n",
+            "<<<<<<< HEAD\nours2\n=======\ntheirs2\n>>>>>>> branch\n",
+            "after\n"
+        );
+        let session = MergeSession::from_conflicted(content, PathBuf::from("test.rs")).unwrap();
+        let mut app = App::new();
+        app.set_session(session);
+
+        let mut state = proposal::ProposalState::default();
+        state.proposals.insert(
+            HunkId(0),
+            proposal::Proposal {
+                hunk_id: HunkId(0),
+                resolution: Resolution::manual("proposed1".into()),
+                strategy: ManifestStrategy::Manual,
+                confidence: Some(92),
+                rationale: Some("Preserved both behaviors".into()),
+            },
+        );
+        state.stale.insert(
+            HunkId(1),
+            proposal::StaleProposal {
+                hunk_id: HunkId(1),
+                expected_hash: "0000111122223333".into(),
+                actual_hash: "aaaabbbbccccdddd".into(),
+                strategy: ManifestStrategy::Right,
+                confidence: Some(80),
+                rationale: Some("Old rationale".into()),
+            },
+        );
+        app.set_proposals(state);
+        app
+    }
+
+    #[test]
+    fn proposal_enter_accepts_ready_and_refuses_stale() {
+        use weavr_core::HunkId;
+
+        let mut app = setup_proposal_app();
+        let enter = Event::Key(make_key_event(KeyCode::Enter, KeyModifiers::NONE));
+
+        // Enter on hunk 0 accepts ready proposal
+        handle_event(&mut app, &enter);
+        assert_eq!(
+            app.session()
+                .unwrap()
+                .resolutions()
+                .get(&HunkId(0))
+                .unwrap()
+                .content,
+            "proposed1"
+        );
+        assert!(!app.proposal_state().has_proposal_for(HunkId(0)));
+
+        // Move to hunk 1 (stale proposal): Enter must NOT apply
+        app.next_hunk();
+        handle_event(&mut app, &enter);
+        assert!(app
+            .session()
+            .unwrap()
+            .resolutions()
+            .get(&HunkId(1))
+            .is_none());
+        assert!(app.proposal_state().has_stale_for(HunkId(1)));
+    }
+
+    #[test]
+    fn proposal_esc_dismisses_and_question_mark_shows_rationale() {
+        use weavr_core::HunkId;
+
+        let mut app = setup_proposal_app();
+
+        // `?` opens proposal rationale overlay
+        let qmark = Event::Key(make_key_event(KeyCode::Char('?'), KeyModifiers::NONE));
+        handle_event(&mut app, &qmark);
+        assert_eq!(app.input_mode(), InputMode::Dialog);
+        assert!(matches!(
+            app.active_dialog(),
+            Some(Dialog::ProposalExplanation(ref s))
+                if s.confidence == Some(92) && s.rationale.as_deref() == Some("Preserved both behaviors")
+        ));
+
+        // Esc closes rationale overlay
+        let esc = Event::Key(make_key_event(KeyCode::Esc, KeyModifiers::NONE));
+        handle_event(&mut app, &esc);
+        assert_eq!(app.input_mode(), InputMode::Normal);
+        assert!(app.active_dialog().is_none());
+
+        // Esc in normal mode dismisses proposal
+        handle_event(&mut app, &esc);
+        assert!(!app.proposal_state().has_proposal_for(HunkId(0)));
+        assert!(app
+            .session()
+            .unwrap()
+            .resolutions()
+            .get(&HunkId(0))
+            .is_none());
+    }
+
+    #[test]
+    fn proposal_override_with_o_clears_proposal_and_enter_focuses_result() {
+        use crate::FocusedPane;
+        use weavr_core::HunkId;
+
+        let mut app = setup_proposal_app();
+        let o_key = Event::Key(make_key_event(KeyCode::Char('o'), KeyModifiers::NONE));
+        handle_event(&mut app, &o_key);
+
+        assert_eq!(
+            app.session()
+                .unwrap()
+                .resolutions()
+                .get(&HunkId(0))
+                .unwrap()
+                .content,
+            "ours1"
+        );
+        assert!(!app.proposal_state().has_proposal_for(HunkId(0)));
+
+        // Subsequent Enter focuses result instead of re-applying old proposal
+        let enter = Event::Key(make_key_event(KeyCode::Enter, KeyModifiers::NONE));
+        handle_event(&mut app, &enter);
+        assert_eq!(app.focused_pane(), FocusedPane::Result);
+        assert_eq!(
+            app.session()
+                .unwrap()
+                .resolutions()
+                .get(&HunkId(0))
+                .unwrap()
+                .content,
+            "ours1"
+        );
+    }
+
+    #[test]
+    fn proposal_inline_edit_prefills_proposed_content() {
+        let mut app = setup_proposal_app();
+        let i_key = Event::Key(make_key_event(KeyCode::Char('i'), KeyModifiers::NONE));
+        handle_event(&mut app, &i_key);
+
+        assert_eq!(app.input_mode(), InputMode::Edit);
+        assert_eq!(app.edit_state().unwrap().content(), "proposed1");
+    }
+
+    #[test]
+    fn proposal_accept_all_via_command_mode() {
+        use weavr_core::HunkId;
+
+        let mut app = setup_proposal_app();
+        app.enter_command_mode();
+        for ch in "accept-all".chars() {
+            app.append_to_command(ch);
+        }
+        app.execute_command();
+
+        assert_eq!(
+            app.session()
+                .unwrap()
+                .resolutions()
+                .get(&HunkId(0))
+                .unwrap()
+                .content,
+            "proposed1"
+        );
+        // Stale hunk 1 was skipped
+        assert!(app
+            .session()
+            .unwrap()
+            .resolutions()
+            .get(&HunkId(1))
+            .is_none());
+        assert!(app.proposal_state().has_stale_for(HunkId(1)));
+    }
+
+    #[test]
+    fn proposal_ignored_when_hunk_already_resolved() {
+        use crate::FocusedPane;
+        use weavr_core::{HunkId, ManifestStrategy, Resolution};
+
+        let mut app = setup_proposal_app();
+        // Resolve hunk 0 manually, then simulate a proposal remaining in ProposalState
+        app.resolve_left();
+        app.proposal_state.proposals.insert(
+            HunkId(0),
+            proposal::Proposal {
+                hunk_id: HunkId(0),
+                resolution: Resolution::manual("should_not_apply".into()),
+                strategy: ManifestStrategy::Manual,
+                confidence: Some(99),
+                rationale: Some("Should not show".into()),
+            },
+        );
+
+        // Enter should focus Result instead of overwriting the existing resolution
+        let enter = Event::Key(make_key_event(KeyCode::Enter, KeyModifiers::NONE));
+        handle_event(&mut app, &enter);
+        assert_eq!(app.focused_pane(), FocusedPane::Result);
+        assert_eq!(
+            app.session()
+                .unwrap()
+                .resolutions()
+                .get(&HunkId(0))
+                .unwrap()
+                .content,
+            "ours1"
+        );
+
+        // `?` should open Help rather than ProposalExplanation
+        let qmark = Event::Key(make_key_event(KeyCode::Char('?'), KeyModifiers::NONE));
+        handle_event(&mut app, &qmark);
+        assert!(matches!(app.active_dialog(), Some(Dialog::Help(_))));
+    }
+
+    #[test]
+    fn proposal_explanation_dialog_supports_scrolling() {
+        let mut app = setup_proposal_app();
+        let qmark = Event::Key(make_key_event(KeyCode::Char('?'), KeyModifiers::NONE));
+        handle_event(&mut app, &qmark);
+
+        let j = Event::Key(make_key_event(KeyCode::Char('j'), KeyModifiers::NONE));
+        handle_event(&mut app, &j);
+        let pgdn = Event::Key(make_key_event(KeyCode::PageDown, KeyModifiers::NONE));
+        handle_event(&mut app, &pgdn);
+        if let Some(Dialog::ProposalExplanation(state)) = app.active_dialog() {
+            assert_eq!(state.scroll, 11);
+        } else {
+            panic!("expected ProposalExplanation dialog");
+        }
+
+        let k = Event::Key(make_key_event(KeyCode::Char('k'), KeyModifiers::NONE));
+        handle_event(&mut app, &k);
+        if let Some(Dialog::ProposalExplanation(state)) = app.active_dialog() {
+            assert_eq!(state.scroll, 10);
+        } else {
+            panic!("expected ProposalExplanation dialog");
         }
     }
 }

@@ -96,6 +96,22 @@ pub fn build_help_sections(map: &KeybindingMap) -> Vec<HelpSection> {
             ],
         },
         HelpSection {
+            title: "Proposals (--proposals)",
+            bindings: vec![
+                binding(map, Action::FocusResult, "Accept current proposal"),
+                binding(
+                    map,
+                    Action::AiExplainOrHelp,
+                    "Show proposal rationale / stale details",
+                ),
+                binding(map, Action::DismissAiSuggestion, "Dismiss current proposal"),
+                HelpBinding {
+                    key: ":accept-all".to_string(),
+                    description: "Accept all remaining valid proposals in file",
+                },
+            ],
+        },
+        HelpSection {
             title: "AST Merge",
             bindings: vec![
                 binding(map, Action::AstSuggest, "AST merge (current hunk)"),

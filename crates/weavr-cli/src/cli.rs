@@ -274,6 +274,14 @@ pub struct Cli {
     /// Output format (text or json)
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
+
+    /// Load external merge proposals from a JSON manifest (or `-` for stdin) for TUI review
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with_all = ["headless", "list", "check"]
+    )]
+    pub proposals: Option<PathBuf>,
 }
 
 #[cfg(test)]
@@ -724,6 +732,31 @@ mod tests {
     fn cli_parse_format_default_is_text() {
         let cli = Cli::parse_from(["weavr"]);
         assert_eq!(cli.format, OutputFormat::Text);
+        assert!(cli.proposals.is_none());
+    }
+
+    #[test]
+    fn cli_parse_proposals_file() {
+        let cli = Cli::parse_from(["weavr", "--proposals", "proposals.json"]);
+        assert_eq!(cli.proposals, Some(PathBuf::from("proposals.json")));
+        assert!(cli.files.is_empty());
+    }
+
+    #[test]
+    fn cli_parse_proposals_stdin_and_files() {
+        let cli = Cli::parse_from(["weavr", "--proposals", "-", "src/a.rs", "src/b.rs"]);
+        assert_eq!(cli.proposals, Some(PathBuf::from("-")));
+        assert_eq!(
+            cli.files,
+            vec![PathBuf::from("src/a.rs"), PathBuf::from("src/b.rs")]
+        );
+    }
+
+    #[test]
+    fn cli_proposals_conflicts_with_headless_list_check() {
+        assert!(Cli::try_parse_from(["weavr", "--proposals", "p.json", "--headless"]).is_err());
+        assert!(Cli::try_parse_from(["weavr", "--proposals", "p.json", "--list"]).is_err());
+        assert!(Cli::try_parse_from(["weavr", "--proposals", "p.json", "--check"]).is_err());
     }
 
     #[test]

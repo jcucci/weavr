@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use weavr_core::{ActionHistory, HunkState, MergeSession};
 
+use crate::proposal::ProposalState;
 use crate::FocusedPane;
 
 /// Resolution status of a file in the workspace.
@@ -46,12 +47,20 @@ pub struct FileState {
     pub partial: bool,
     /// Whether the base (ancestor) pane is shown for this file.
     pub show_base_pane: bool,
+    /// Per-file external proposal review state.
+    pub proposals: ProposalState,
 }
 
 impl FileState {
     /// Creates a new file state from a path and merge session.
     #[must_use]
     pub fn new(path: PathBuf, session: MergeSession) -> Self {
+        Self::with_proposals(path, session, ProposalState::default())
+    }
+
+    /// Creates a new file state with pre-loaded external proposals.
+    #[must_use]
+    pub fn with_proposals(path: PathBuf, session: MergeSession, proposals: ProposalState) -> Self {
         Self {
             path,
             session,
@@ -64,6 +73,7 @@ impl FileState {
             written: false,
             partial: false,
             show_base_pane: false,
+            proposals,
         }
     }
 

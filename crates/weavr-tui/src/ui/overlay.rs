@@ -12,7 +12,10 @@ use ratatui::{
 };
 
 use crate::help::{self, HelpSection};
-use crate::input::{AcceptBothOptionsState, FileListMode, FileListState, HelpState};
+use crate::input::{
+    AcceptBothOptionsState, FileListMode, FileListState, HelpState, ProposalExplanationState,
+};
+use crate::proposal::ProposalState;
 use crate::theme::Theme;
 use crate::workspace::{FileStatus, Workspace};
 use weavr_core::BothOrder;
@@ -211,6 +214,122 @@ pub fn render_ai_explanation_overlay(
     frame.render_widget(paragraph, dialog_area);
 }
 
+/// Renders an external proposal rationale / stale-warning overlay.
+pub fn render_proposal_explanation_overlay(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    state: &ProposalExplanationState,
+) {
+    let dialog_area = centered_rect(70, 60, area);
+
+    // Clear the background
+    frame.render_widget(Clear, dialog_area);
+
+    let (title, header) = if state.stale_hashes.is_some() {
+        (
+            " Stale Proposal Warning ",
+            "=== Stale Proposal (Hash Mismatch) ===",
+        )
+    } else {
+        (" Proposal Rationale ", "=== Merge Proposal Details ===")
+    };
+
+    let mut lines = vec![
+        Line::from(Span::styled(
+            header,
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+    ];
+
+    if let Some((ref expected, ref actual)) = state.stale_hashes {
+        lines.push(Line::from(Span::styled(
+            "WARNING: Content hash mismatch — this proposal was skipped and will not be applied.",
+            theme.conflict.unresolved.add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(format!("Expected hash: {expected}")));
+        lines.push(Line::from(format!("Actual hash:   {actual}")));
+        lines.push(Line::from(""));
+    }
+
+    lines.push(Line::from(format!("Strategy:   {}", state.strategy)));
+    if let Some(confidence) = state.confidence {
+        lines.push(Line::from(format!("Confidence: {confidence}%")));
+    }
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Rationale:",
+        Style::default().add_modifier(Modifier::BOLD),
+    )));
+
+    match state.rationale.as_deref() {
+        Some(text) if !text.trim().is_empty() => {
+            for paragraph in text.lines() {
+                lines.push(Line::from(paragraph.to_string()));
+            }
+        }
+        _ => {
+            lines.push(Line::from(Span::styled(
+                "(no rationale provided)",
+                Style::default()
+                    .fg(theme.base.muted)
+                    .add_modifier(Modifier::ITALIC),
+            )));
+        }
+    }
+
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Press Esc, q, or ? to close · j/k to scroll",
+        Style::default().fg(theme.base.muted),
+    )));
+
+    let block = Block::default()
+        .title(title)
+        .title_bottom(Line::from(Span::styled(
+            " Esc/q/? close · j/k scroll ",
+            Style::default().fg(theme.base.muted),
+        )))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(theme.ui.border_focused))
+        .style(Style::default().bg(theme.base.background));
+
+    let inner_width = usize::from(dialog_area.width.saturating_sub(2));
+    let visible_height = usize::from(dialog_area.height.saturating_sub(2));
+    let total_lines = wrapped_line_count(&lines, inner_width);
+    let max_scroll = total_lines.saturating_sub(visible_height);
+    let clamped_scroll = state.scroll.min(max_scroll);
+
+    let paragraph = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: false })
+        .scroll((u16::try_from(clamped_scroll).unwrap_or(u16::MAX), 0))
+        .style(Style::default().fg(theme.base.foreground));
+
+    frame.render_widget(paragraph, dialog_area);
+}
+
+/// Estimates the total visual line count after wrapping `lines` to `width` columns.
+fn wrapped_line_count(lines: &[Line<'_>], width: usize) -> usize {
+    if width == 0 {
+        return lines.len();
+    }
+    lines
+        .iter()
+        .map(|line| {
+            let w = line.width();
+            if w == 0 {
+                1
+            } else {
+                w.div_ceil(width)
+            }
+        })
+        .sum()
+}
+
 /// Renders the staging prompt dialog.
 pub fn render_staging_prompt_dialog(frame: &mut Frame, area: Rect, theme: &Theme) {
     let dialog_area = centered_rect(35, 25, area);
@@ -284,6 +403,7 @@ fn file_list_search_line(state: &FileListState, theme: &Theme) -> Line<'static> 
 fn file_list_entry_lines<'a>(
     state: &FileListState,
     workspace: &Workspace,
+    active_proposals: &ProposalState,
     theme: &'a Theme,
 ) -> Vec<Line<'a>> {
     let files = workspace.files();
@@ -314,9 +434,23 @@ fn file_list_entry_lines<'a>(
             };
 
             let (resolved, total) = file.resolution_counts();
+            let proposals = if is_current {
+                active_proposals
+            } else {
+                &file.proposals
+            };
+            let proposal_suffix = match (proposals.pending_count(), proposals.stale_count()) {
+                (0, 0) => String::new(),
+                (p, 0) => format!(" [{p} proposal{}]", if p == 1 { "" } else { "s" }),
+                (0, s) => format!(" [{s} stale]"),
+                (p, s) => format!(
+                    " [{p} proposal{}, {s} stale]",
+                    if p == 1 { "" } else { "s" }
+                ),
+            };
             let display_path = file.path.to_string_lossy();
             let text = format!(
-                "  {icon} {:2}. {display_path}  ({resolved}/{total} resolved)",
+                "  {icon} {:2}. {display_path}  ({resolved}/{total} resolved){proposal_suffix}",
                 ws_idx + 1
             );
 
@@ -347,6 +481,7 @@ pub fn render_file_list_overlay(
     theme: &Theme,
     state: &FileListState,
     workspace: &Workspace,
+    active_proposals: &ProposalState,
 ) {
     let dialog_area = centered_rect(50, 60, area);
     frame.render_widget(Clear, dialog_area);
@@ -364,7 +499,12 @@ pub fn render_file_list_overlay(
         Style::default().fg(theme.base.muted),
     )));
     lines.push(Line::from(""));
-    lines.extend(file_list_entry_lines(state, workspace, theme));
+    lines.extend(file_list_entry_lines(
+        state,
+        workspace,
+        active_proposals,
+        theme,
+    ));
     lines.push(Line::from(""));
     let footer = match state.mode {
         FileListMode::Navigate => {

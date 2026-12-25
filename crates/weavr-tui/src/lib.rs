@@ -33,6 +33,7 @@ pub mod highlight;
 pub mod input;
 pub mod keybindings;
 pub mod navigation;
+pub mod proposal;
 pub mod resolution;
 pub mod theme;
 pub mod ui;
@@ -101,6 +102,8 @@ pub struct App {
     pub(crate) ast_strategy: Option<weavr_ast::AstStrategy>,
     /// AST merge suggestion state for UI rendering.
     pub(crate) ast_state: ast::AstState,
+    /// External merge proposal review state for the active file.
+    pub(crate) proposal_state: proposal::ProposalState,
     /// Whether the user requested staging (set by `:wa` or staging prompt).
     pub(crate) stage_requested: bool,
     /// Whether to show a staging prompt on `:wq`.
@@ -133,6 +136,7 @@ impl App {
             #[cfg(feature = "ast")]
             ast_strategy: None,
             ast_state: ast::AstState::default(),
+            proposal_state: proposal::ProposalState::default(),
             stage_requested: false,
             stage_prompt: false,
             workspace: None,
@@ -163,6 +167,7 @@ impl App {
             #[cfg(feature = "ast")]
             ast_strategy: None,
             ast_state: ast::AstState::default(),
+            proposal_state: proposal::ProposalState::default(),
             stage_requested: false,
             stage_prompt: false,
             workspace: None,
@@ -578,6 +583,7 @@ impl App {
             Command::PrevFile => self.prev_file(),
             Command::ShowFileList => self.show_file_list(),
             Command::GoToFile(idx) => self.go_to_file(idx),
+            Command::AcceptAllProposals => proposal::accept_all_proposals(self),
             Command::Unknown(s) => {
                 if !s.is_empty() {
                     self.set_status_message(&format!("Unknown command: {s}"));
@@ -587,11 +593,27 @@ impl App {
         self.exit_command_mode();
     }
 
+    /// Checks that all resolved hunks are free of conflict markers before saving.
+    ///
+    /// Returns `true` if validation passed; otherwise sets an error status message
+    /// and returns `false` so the user does not exit the TUI and lose reviewed work.
+    fn validate_resolved_before_write(&mut self) -> bool {
+        if let Some(ref session) = self.session {
+            if let Err(e) = session.validate_resolved_hunks() {
+                self.set_status_message(&format!("Cannot save: {e}"));
+                return false;
+            }
+        }
+        true
+    }
+
     /// Writes the resolved file (`:w`).
     fn write_file(&mut self) {
         if self.has_unresolved_hunks() {
             let count = self.unresolved_count();
             self.set_status_message(&format!("Cannot save: {count} unresolved hunks"));
+        } else if !self.validate_resolved_before_write() {
+            // Error message already displayed
         } else if self.is_multi_file() {
             self.mark_current_written();
             self.set_status_message("Saved. Use :n to continue.");
@@ -606,6 +628,8 @@ impl App {
         if self.has_unresolved_hunks() {
             let count = self.unresolved_count();
             self.set_status_message(&format!("Cannot save: {count} unresolved hunks"));
+        } else if !self.validate_resolved_before_write() {
+            // Error message already displayed
         } else if self.is_multi_file() {
             self.stage_current_file();
             self.complete_current_and_advance();
@@ -621,6 +645,8 @@ impl App {
         if self.has_unresolved_hunks() {
             let count = self.unresolved_count();
             self.set_status_message(&format!("Cannot save: {count} unresolved hunks"));
+        } else if !self.validate_resolved_before_write() {
+            // Error message already displayed
         } else if self.is_multi_file() {
             if self.stage_prompt {
                 dialog::show_staging_prompt(self);
@@ -643,6 +669,9 @@ impl App {
             self.write_file();
             return;
         }
+        if !self.validate_resolved_before_write() {
+            return;
+        }
         let count = self.unresolved_count();
         if self.is_multi_file() {
             if let Some(ref mut ws) = self.workspace {
@@ -661,6 +690,9 @@ impl App {
         if !self.has_unresolved_hunks() {
             // No unresolved hunks — delegate to normal write-quit
             self.write_and_quit();
+            return;
+        }
+        if !self.validate_resolved_before_write() {
             return;
         }
         if self.is_multi_file() {
@@ -690,6 +722,8 @@ impl App {
         } else if self.has_unresolved_hunks() {
             let count = self.unresolved_count();
             self.set_status_message(&format!("{count} unresolved hunks. Use :q! to force quit"));
+        } else if !self.validate_resolved_before_write() {
+            // Error message already displayed
         } else {
             self.write_requested = true;
             self.quit();
@@ -831,6 +865,7 @@ impl App {
             file_state.stage_requested = self.stage_requested;
             file_state.focused_pane = self.scroll.focused_pane;
             file_state.show_base_pane = self.display.show_base_pane;
+            file_state.proposals = std::mem::take(&mut self.proposal_state);
         }
     }
 
@@ -854,6 +889,7 @@ impl App {
             self.stage_requested = file_state.stage_requested;
             self.scroll.focused_pane = file_state.focused_pane;
             self.display.show_base_pane = file_state.show_base_pane;
+            self.proposal_state = std::mem::take(&mut file_state.proposals);
             // Ensure we never focus a hidden pane after restoring state
             if !self.display.show_base_pane && self.scroll.focused_pane == FocusedPane::Base {
                 self.scroll.focused_pane = FocusedPane::Left;
@@ -867,14 +903,25 @@ impl App {
         let changed = self.workspace.as_mut().is_some_and(|ws| ws.go_to(index));
         if changed {
             self.load_file_state();
-            // Clear AI and AST state for the new file
+            // Clear AI and AST state for the new file (proposals are preserved per file)
             self.ai_state = ai::AiState::default();
             self.ast_state = ast::AstState::default();
             let file_num = index + 1;
             let file_count = self.file_count();
             if let Some(ref ws) = self.workspace {
                 let name = ws.current().display_name().to_string();
-                self.set_status_message(&format!("[{file_num}/{file_count}] {name}"));
+                let pending = self.proposal_state.pending_count();
+                let stale = self.proposal_state.stale_count();
+                let suffix = match (pending, stale) {
+                    (0, 0) => String::new(),
+                    (p, 0) => format!(" ({p} proposal{})", if p == 1 { "" } else { "s" }),
+                    (0, s) => format!(" ({s} stale proposal — hash mismatch)"),
+                    (p, s) => format!(
+                        " ({p} proposal{}, {s} stale)",
+                        if p == 1 { "" } else { "s" }
+                    ),
+                };
+                self.set_status_message(&format!("[{file_num}/{file_count}] {name}{suffix}"));
             }
         }
         changed
@@ -980,6 +1027,8 @@ impl App {
                 .map(|hunk| {
                     if let Some(resolution) = session.resolutions().get(&hunk.id) {
                         resolution.content.clone()
+                    } else if let Some(proposal) = self.proposal_state.proposal_for(hunk.id) {
+                        proposal.resolution.content.clone()
                     } else {
                         hunk.left.text.clone()
                     }
@@ -1099,6 +1148,19 @@ impl App {
     #[must_use]
     pub fn ast_state(&self) -> &ast::AstState {
         &self.ast_state
+    }
+
+    // --- External Proposal Review ---
+
+    /// Sets the external proposal state for single-file mode.
+    pub fn set_proposals(&mut self, proposals: proposal::ProposalState) {
+        self.proposal_state = proposals;
+    }
+
+    /// Returns a reference to the active file's external proposal state.
+    #[must_use]
+    pub fn proposal_state(&self) -> &proposal::ProposalState {
+        &self.proposal_state
     }
 }
 
@@ -1619,6 +1681,99 @@ mod tests {
     }
 
     #[test]
+    fn multi_file_switching_preserves_proposals_and_review_state() {
+        use std::path::PathBuf;
+        use weavr_core::{HunkId, ManifestStrategy, Resolution};
+        use workspace::{FileState, Workspace};
+
+        let content = "<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> branch\n";
+        let session1 =
+            weavr_core::MergeSession::from_conflicted(content, PathBuf::from("a.rs")).unwrap();
+        let session2 =
+            weavr_core::MergeSession::from_conflicted(content, PathBuf::from("b.rs")).unwrap();
+
+        let mut props1 = proposal::ProposalState::default();
+        props1.proposals.insert(
+            HunkId(0),
+            proposal::Proposal {
+                hunk_id: HunkId(0),
+                resolution: Resolution::manual("merged_a".into()),
+                strategy: ManifestStrategy::Manual,
+                confidence: Some(95),
+                rationale: Some("Rationale A".into()),
+            },
+        );
+
+        let mut props2 = proposal::ProposalState::default();
+        props2.stale.insert(
+            HunkId(0),
+            proposal::StaleProposal {
+                hunk_id: HunkId(0),
+                expected_hash: "1111".into(),
+                actual_hash: "2222".into(),
+                strategy: ManifestStrategy::Right,
+                confidence: Some(80),
+                rationale: Some("Rationale B".into()),
+            },
+        );
+
+        let mut app = App::new();
+        let ws = Workspace::new(vec![
+            FileState::with_proposals(PathBuf::from("a.rs"), session1, props1),
+            FileState::with_proposals(PathBuf::from("b.rs"), session2, props2),
+        ]);
+        app.set_workspace(ws);
+
+        // File 0 starts with ready proposal
+        assert!(app.proposal_state().has_proposal_for(HunkId(0)));
+        assert_eq!(
+            app.proposal_state()
+                .proposal_for(HunkId(0))
+                .unwrap()
+                .confidence,
+            Some(95)
+        );
+
+        // Switch to file 1: should load file 1's stale proposal
+        assert!(app.switch_to_file(1));
+        assert!(!app.proposal_state().has_proposal_for(HunkId(0)));
+        assert!(app.proposal_state().has_stale_for(HunkId(0)));
+
+        // Switch back to file 0: file 0's proposal should still be intact
+        assert!(app.switch_to_file(0));
+        assert!(app.proposal_state().has_proposal_for(HunkId(0)));
+        assert!(!app.proposal_state().has_stale_for(HunkId(0)));
+
+        // Accept proposal on file 0, switch to file 1 and back — review state persists
+        proposal::accept_proposal(&mut app);
+        assert!(!app.proposal_state().has_proposal_for(HunkId(0)));
+        assert_eq!(
+            app.session()
+                .unwrap()
+                .resolutions()
+                .get(&HunkId(0))
+                .unwrap()
+                .content,
+            "merged_a"
+        );
+
+        assert!(app.switch_to_file(1));
+        assert!(app.proposal_state().has_stale_for(HunkId(0)));
+
+        assert!(app.switch_to_file(0));
+        assert!(!app.proposal_state().has_proposal_for(HunkId(0)));
+        assert_eq!(
+            app.session()
+                .unwrap()
+                .resolutions()
+                .get(&HunkId(0))
+                .unwrap()
+                .content,
+            "merged_a"
+        );
+    }
+
+    #[test]
     fn next_file_in_single_file_mode_shows_message() {
         let mut app = App::new();
         app.next_file();
@@ -1688,5 +1843,31 @@ mod tests {
         app.try_quit();
         assert!(!app.should_quit()); // warns instead of quitting
         assert!(!app.write_requested());
+    }
+
+    #[test]
+    fn write_and_quit_refuses_resolved_hunk_containing_conflict_markers() {
+        use std::path::PathBuf;
+        use weavr_core::{HunkId, Resolution};
+
+        let content = "<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> branch\n";
+        let mut session =
+            weavr_core::MergeSession::from_conflicted(content, PathBuf::from("test.rs")).unwrap();
+        session
+            .set_resolution(
+                HunkId(0),
+                Resolution::manual("<<<<<<< HEAD\nbad\n=======\nmarker\n>>>>>>> branch".into()),
+            )
+            .unwrap();
+
+        let mut app = App::new();
+        app.set_session(session);
+        app.write_and_quit();
+
+        assert!(!app.should_quit());
+        assert!(!app.write_requested());
+        assert!(app
+            .status_message()
+            .is_some_and(|(m, _)| m.contains("Cannot save")));
     }
 }

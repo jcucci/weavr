@@ -67,6 +67,24 @@ All keybindings shown below are defaults. They can be customized via the `[keybi
 | `Ctrl+b` | Toggle base pane (diff3 view) |
 | `h` | Toggle syntax highlighting |
 
+### Proposal review (`--proposals`)
+
+When launched with `weavr --proposals <PATH>` (or `--proposals -` for stdin), external proposals are loaded for each file in the manifest — without requiring the `ai` feature.
+
+- **Ghost-text preview:** Each hunk with a ready proposal displays the proposed resolution in the Result pane with its confidence badge and strategy label (e.g., `Proposal (92%) [manual]`).
+- **Rationale:** A single-line summary of the proposal's `rationale` appears in the status bar, and pressing `?` opens the full rationale overlay.
+- **Stale proposal protection:** If a proposal's `expected_hash` does not match the hunk on disk, it is flagged with a `STALE PROPOSAL (hash mismatch)` warning and skipped by `Enter` and `:accept-all` so it is never silently applied.
+- **Multi-file persistence:** Proposals, stale warnings, dismissals, and review progress are stored per file and preserved when switching files (`:n`, `:prev`, `:files`, `:file N`).
+
+| Key / Command | Action |
+|---------------|--------|
+| `Enter` | Accept current hunk's proposal |
+| `Esc` | Dismiss current proposal (or stale warning) |
+| `?` | Show full proposal rationale / stale hash details |
+| `o` / `t` / `b` / `B` / `i` / `e` | Override the proposal directly (`i` pre-fills inline edit with the proposed text) |
+| `:accept-all` | Accept all remaining valid proposals in the current file (skips already-resolved and stale hunks) |
+| `:w` / `:wq` / `:wa` | Write reviewed resolutions (and optionally stage) |
+
 ### AI (when configured)
 
 Requires the `ai` feature. See [AI integration](ai.md).
@@ -101,6 +119,7 @@ Press `:` to enter command mode (Vim-style).
 | `:w!` | Save with unresolved hunks (conflict markers preserved) |
 | `:wq!` | Save with unresolved hunks and quit |
 | `:q!` | Force quit (discard changes) |
+| `:accept-all` | Accept all remaining valid proposals in the current file |
 | `:help` | Show help overlay |
 
 ## Multi-file workflow

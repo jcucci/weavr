@@ -17,6 +17,7 @@ mod init;
 mod inspect;
 mod merge_driver;
 mod output;
+mod proposals;
 mod resolve;
 mod tui;
 
@@ -220,6 +221,19 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
         eprintln!("weavr: VCS backend not found, staging disabled");
     }
 
+    // Mode: Interactive (TUI) with external proposals
+    if let Some(ref proposals_path) = cli.proposals {
+        let from_stdin = proposals_path.as_os_str() == "-";
+        let loaded = proposals::load_proposals(proposals_path, &cli.files, &config)?;
+        let results = tui::process_proposal_files(
+            loaded,
+            from_stdin,
+            &config,
+            raw_config.keybindings.as_ref(),
+        )?;
+        return finalize_tui_results(&results, &config, backend.as_deref());
+    }
+
     // Resolve which files to process
     let files = discovery::resolve_files(cli.files.clone(), backend.as_deref())?;
 
@@ -358,10 +372,25 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
 
     // Mode: Interactive (TUI)
     let results = tui::process_files(&files, &config, raw_config.keybindings.as_ref())?;
+    finalize_tui_results(&results, &config, backend.as_deref())
+}
+
+/// Writes reviewed TUI results to disk, stages if requested, and returns the exit code.
+fn finalize_tui_results(
+    results: &[tui::TuiResult],
+    config: &WeavrConfig,
+    backend: Option<&dyn weavr_vcs::VcsBackend>,
+) -> Result<i32, CliError> {
     let mut any_unresolved = false;
 
-    for result in &results {
+    for result in results {
         if let Some(ref content) = result.content {
+            if result.total_hunks == 0 && result.hunks_resolved == 0 {
+                // Clean file — never overwrite on disk or auto-stage untouched files
+                println!("{}: unchanged (0 conflicts)", result.path.display());
+                continue;
+            }
+
             std::fs::write(&result.path, content)?;
 
             if result.is_partial {
@@ -383,7 +412,7 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
 
                 let should_stage = config.auto_stage || result.stage_requested;
                 if should_stage {
-                    if let Some(ref backend) = backend {
+                    if let Some(backend) = backend {
                         match backend.stage_file(&result.path) {
                             Ok(()) => println!("{}: staged", result.path.display()),
                             Err(e) => eprintln!("{}: staging failed: {e}", result.path.display()),
@@ -416,8 +445,8 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
     } else {
         #[cfg(feature = "jj")]
         if config.squash_after_resolve {
-            if let Some(ref backend) = backend {
-                run_jj_squash(backend.as_ref());
+            if let Some(backend) = backend {
+                run_jj_squash(backend);
             }
         }
         Ok(exit_codes::SUCCESS)

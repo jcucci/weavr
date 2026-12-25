@@ -349,10 +349,27 @@ pub enum Dialog {
     AcceptBothOptions(AcceptBothOptionsState),
     /// AI explanation overlay.
     AiExplanation(String),
+    /// External proposal rationale / stale warning overlay.
+    ProposalExplanation(ProposalExplanationState),
     /// Staging prompt shown on `:wq` when `stage_prompt` is enabled.
     StagingPrompt,
     /// File list dialog for multi-file navigation.
     FileList(FileListState),
+}
+
+/// Display data for the external proposal explanation overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposalExplanationState {
+    /// Strategy name (e.g. `"manual"`, `"left"`, `"ast"`).
+    pub strategy: String,
+    /// Optional confidence score (`0..=100`).
+    pub confidence: Option<u8>,
+    /// Optional rationale text from the manifest.
+    pub rationale: Option<String>,
+    /// Present when the proposal was flagged stale: `(expected_hash, actual_hash)`.
+    pub stale_hashes: Option<(String, String)>,
+    /// Vertical scroll offset (in lines).
+    pub scroll: usize,
 }
 
 /// Sub-mode for the file list dialog.
@@ -505,6 +522,8 @@ pub enum Command {
     ShowFileList,
     /// Jump to a specific file by 1-indexed number (`:file N`), stored 0-indexed.
     GoToFile(usize),
+    /// Accept all remaining valid proposals in the current file (`:accept-all`).
+    AcceptAllProposals,
     /// Unknown or invalid command.
     Unknown(String),
 }
@@ -528,6 +547,7 @@ impl Command {
             "n" | "next" => Self::NextFile,
             "prev" => Self::PrevFile,
             "files" => Self::ShowFileList,
+            "accept-all" => Self::AcceptAllProposals,
             other => {
                 // Check for `:file N` pattern
                 if let Some(num_str) = other
@@ -562,6 +582,7 @@ impl Command {
             Self::PrevFile => "previous file",
             Self::ShowFileList => "file list",
             Self::GoToFile(_) => "go to file",
+            Self::AcceptAllProposals => "accept all proposals",
             Self::Unknown(_) => "unknown command",
         }
     }
@@ -734,6 +755,15 @@ mod tests {
         assert_eq!(
             Command::parse("file abc"),
             Command::Unknown("file abc".to_string())
+        );
+    }
+
+    #[test]
+    fn parse_accept_all() {
+        assert_eq!(Command::parse("accept-all"), Command::AcceptAllProposals);
+        assert_eq!(
+            Command::parse("  accept-all  "),
+            Command::AcceptAllProposals
         );
     }
 

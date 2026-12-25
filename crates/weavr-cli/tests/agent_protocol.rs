@@ -802,3 +802,173 @@ fn inspect_without_ast_preview_ignores_broken_weavr_toml() {
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["files"][0]["hunks"].as_array().unwrap().len(), 1);
 }
+
+// =========================================================================
+// TUI --proposals tests
+// =========================================================================
+
+#[test]
+fn proposals_clean_files_succeed_without_tty() {
+    let dir = tempfile::tempdir().unwrap();
+    let clean_file = dir.path().join("clean.rs");
+    std::fs::write(&clean_file, "fn clean() {}\n").unwrap();
+
+    let manifest = json!({
+        "version": 1,
+        "files": [{"path": clean_file, "resolutions": []}]
+    });
+
+    let output = weavr_cmd()
+        .args(["--proposals", "-"])
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("unchanged (0 conflicts)"),
+        "expected unchanged message, got: {stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&clean_file).unwrap(),
+        "fn clean() {}\n"
+    );
+}
+
+#[test]
+fn proposals_rejects_manual_conflict_markers_before_tui() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.rs");
+    std::fs::write(&file, RUST_CONFLICT_A).unwrap();
+
+    let manifest = json!({
+        "version": 1,
+        "files": [
+            {
+                "path": file,
+                "resolutions": [
+                    {
+                        "hunk_id": 0,
+                        "strategy": "manual",
+                        "content": "<<<<<<< HEAD\nbad\n=======\nmarker\n>>>>>>> branch"
+                    }
+                ]
+            }
+        ]
+    });
+
+    let output = weavr_cmd()
+        .args(["--proposals", "-"])
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("conflict markers"),
+        "expected conflict markers error, got: {stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), RUST_CONFLICT_A);
+}
+
+#[test]
+fn proposals_stdin_conflicted_file_requires_interactive_tty() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.rs");
+    std::fs::write(&file, RUST_CONFLICT_A).unwrap();
+
+    let manifest = json!({
+        "version": 1,
+        "files": [
+            {
+                "path": file,
+                "resolutions": [
+                    {
+                        "hunk_id": 0,
+                        "strategy": "manual",
+                        "content": "fn alpha() -> i32 { 3 }",
+                        "confidence": 92,
+                        "rationale": "Merged both values"
+                    }
+                ]
+            }
+        ]
+    });
+
+    let output = weavr_cmd()
+        .args(["--proposals", "-"])
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+
+    // Non-TTY child process should exit with error code 2 and a clear message
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("interactive terminal"),
+        "expected interactive terminal error, got: {stderr}"
+    );
+    // Original file must remain untouched
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), RUST_CONFLICT_A);
+}
+
+#[test]
+fn proposals_rejects_json_format() {
+    let manifest_file = NamedTempFile::new().unwrap();
+    let output = weavr_cmd()
+        .args([
+            "--format=json",
+            "--proposals",
+            manifest_file.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn proposals_warns_on_stale_hash_without_modifying_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.rs");
+    std::fs::write(&file, RUST_CONFLICT_A).unwrap();
+
+    let manifest = json!({
+        "version": 1,
+        "files": [
+            {
+                "path": file,
+                "resolutions": [
+                    {
+                        "hunk_id": 0,
+                        "expected_hash": "0000000000000000",
+                        "strategy": "left"
+                    }
+                ]
+            }
+        ]
+    });
+
+    let mut manifest_file = NamedTempFile::new().unwrap();
+    write!(manifest_file, "{manifest}").unwrap();
+
+    let output = weavr_cmd()
+        .args(["--proposals", manifest_file.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    // Fails because stdout is not a TTY, but logs the stale-proposal warning first
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("proposal is stale"),
+        "expected stale warning on stderr, got: {stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), RUST_CONFLICT_A);
+}
