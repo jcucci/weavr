@@ -195,7 +195,7 @@ weavr resolve --format=json --resolutions manifest.json
 
 ### `weavr mcp`
 
-Run a lightweight synchronous stdio MCP server over newline-delimited JSON-RPC 2.0 (requires compiling with `--features mcp`; zero extra crate dependencies).
+Run a lightweight synchronous stdio MCP server over newline-delimited JSON-RPC 2.0 (included in prebuilt GitHub release binaries, or compile from source with `--features mcp`; zero extra crate dependencies).
 
 ```bash
 weavr mcp [OPTIONS]

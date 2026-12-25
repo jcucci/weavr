@@ -78,13 +78,19 @@ weavr merge-driver --strategy ast %O %A %B %L %P
 
 ## Scripted `resolve` workflow
 
-`weavr resolve` accepts `"strategy": "ast"` in per-hunk JSON maps:
+`weavr resolve` accepts `"strategy": "ast"` in `version: 1` multi-file manifests (as well as legacy single-file `{ "resolutions": [...] }` maps):
 
 ```json
 {
-  "resolutions": [
-    { "hunk_id": 0, "strategy": "ast" },
-    { "hunk_id": 1, "strategy": "manual", "content": "fn greet() { ... }" }
+  "version": 1,
+  "files": [
+    {
+      "path": "src/lib.rs",
+      "resolutions": [
+        { "hunk_id": 0, "expected_hash": "a1b2c3d4e5f60708", "strategy": "ast" },
+        { "hunk_id": 1, "expected_hash": "9f8e7d6c5b4a3210", "strategy": "manual", "content": "fn greet() { ... }" }
+      ]
+    }
   ]
 }
 ```

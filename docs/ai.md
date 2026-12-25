@@ -137,6 +137,8 @@ When compiled with `--features mcp`, weavr exposes a lightweight, synchronous st
 
 ### Build and configure
 
+Prebuilt [GitHub release binaries](https://github.com/jcucci/weavr/releases) include `weavr mcp` out of the box. When building from source, enable the `mcp` feature:
+
 ```bash
 cargo install weavr-cli --features mcp
 ```
