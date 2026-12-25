@@ -35,6 +35,20 @@ pub fn help_scroll_up(app: &mut App, lines: usize) {
     }
 }
 
+/// Scrolls the proposal explanation dialog down by the given number of lines.
+pub fn proposal_explanation_scroll_down(app: &mut App, lines: usize) {
+    if let Some(Dialog::ProposalExplanation(ref mut state)) = app.command.active_dialog {
+        state.scroll = state.scroll.saturating_add(lines);
+    }
+}
+
+/// Scrolls the proposal explanation dialog up by the given number of lines.
+pub fn proposal_explanation_scroll_up(app: &mut App, lines: usize) {
+    if let Some(Dialog::ProposalExplanation(ref mut state)) = app.command.active_dialog {
+        state.scroll = state.scroll.saturating_sub(lines);
+    }
+}
+
 /// Closes any open dialog and returns to normal mode.
 pub fn close_dialog(app: &mut App) {
     app.command.active_dialog = None;

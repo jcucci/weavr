@@ -18,7 +18,7 @@ use crate::headless::{AiHandle, AstHandle, HunkMeta};
 use crate::output::{self, JsonHunkResult, JsonResolveFile, JsonResolveOutput};
 
 /// Reads the resolutions JSON from a file path or stdin (`-`).
-fn read_resolutions(path: &Path) -> Result<ResolveInput, CliError> {
+pub(crate) fn read_resolutions(path: &Path) -> Result<ResolveInput, CliError> {
     let json_str = if path.as_os_str() == "-" {
         std::io::read_to_string(std::io::stdin())
             .map_err(|e| CliError::InvalidArgs(format!("failed to read stdin: {e}")))?
@@ -48,7 +48,7 @@ fn paths_match(a: &Path, b: &Path) -> bool {
 }
 
 /// Maps the parsed input and optional CLI file arguments into `(path, resolutions)` pairs.
-fn resolve_targets<'a>(
+pub(crate) fn resolve_targets<'a>(
     input: &'a ResolveInput,
     cli_files: &[PathBuf],
 ) -> Result<Vec<(PathBuf, &'a [ManifestHunkResolution])>, CliError> {

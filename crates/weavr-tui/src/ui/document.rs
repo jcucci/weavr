@@ -14,6 +14,7 @@ use crate::ai::AiState;
 use crate::ast::AstState;
 use crate::diff::{compute_line_diffs, compute_word_diffs, DiffConfig, DiffLine};
 use crate::highlight::{self, HighlightedDocument};
+use crate::proposal::ProposalState;
 
 use super::PaneSide;
 
@@ -184,6 +185,13 @@ pub(super) fn build_base_document<'a>(
     lines
 }
 
+/// Bundled suggestion states rendered in the result pane.
+pub(super) struct ResultSuggestions<'a> {
+    pub(super) ai: &'a AiState,
+    pub(super) ast: &'a AstState,
+    pub(super) proposals: &'a ProposalState,
+}
+
 /// Builds the full document content for the result pane.
 #[allow(clippy::too_many_lines)]
 pub(super) fn build_result_document<'a>(
@@ -191,10 +199,12 @@ pub(super) fn build_result_document<'a>(
     hunks: &[weavr_core::ConflictHunk],
     current_hunk_idx: usize,
     theme: &'a crate::theme::Theme,
-    ai_state: &AiState,
-    ast_state: &AstState,
+    suggestions: &ResultSuggestions<'_>,
     highlight_doc: Option<&HighlightedDocument>,
 ) -> Vec<Line<'a>> {
+    let ai_state = suggestions.ai;
+    let ast_state = suggestions.ast;
+    let proposal_state = suggestions.proposals;
     let mut lines = Vec::new();
     let mut line_number = 1;
 
@@ -303,6 +313,73 @@ pub(super) fn build_result_document<'a>(
                         "────────────────────",
                         header_style,
                     )));
+                } else if is_current && proposal_state.has_proposal_for(hunk.id) {
+                    // External proposal ghost text
+                    let proposal = proposal_state.proposal_for(hunk.id).unwrap();
+                    let ghost_style = Style::default()
+                        .fg(theme.base.muted)
+                        .add_modifier(Modifier::ITALIC);
+                    let header_style = Style::default()
+                        .fg(theme.base.accent)
+                        .add_modifier(Modifier::BOLD);
+
+                    let conf_str = proposal.confidence.map_or_default(|c| format!(" ({c}%)"));
+                    let strat = proposal.strategy.as_str();
+                    lines.push(Line::from(Span::styled(
+                        format!("──── Proposal{conf_str} [{strat}] ────"),
+                        header_style,
+                    )));
+                    if proposal.resolution.content.is_empty() {
+                        lines.push(Line::from(vec![
+                            Span::styled(
+                                "   ~ ".to_string(),
+                                Style::default().add_modifier(Modifier::DIM),
+                            ),
+                            Span::styled("(empty)".to_string(), ghost_style),
+                        ]));
+                    } else {
+                        for line_text in proposal.resolution.content.lines() {
+                            lines.push(Line::from(vec![
+                                Span::styled(
+                                    "   ~ ".to_string(),
+                                    Style::default().add_modifier(Modifier::DIM),
+                                ),
+                                Span::styled(line_text.to_string(), ghost_style),
+                            ]));
+                        }
+                    }
+                    lines.push(Line::from(Span::styled(
+                        "  [Enter] Accept  [Esc] Dismiss  [?] Rationale  [o/t/b/i/e] Override",
+                        Style::default().fg(theme.base.muted),
+                    )));
+                    lines.push(Line::from(Span::styled(
+                        "────────────────────",
+                        header_style,
+                    )));
+                } else if is_current && proposal_state.has_stale_for(hunk.id) {
+                    // Stale proposal warning banner (hash mismatch — skipped)
+                    let stale = proposal_state.stale_for(hunk.id).unwrap();
+                    let warn_style = theme.conflict.unresolved;
+                    let hunk_num = hunk_idx + 1;
+                    lines.push(Line::from(Span::styled(
+                        format!("──── STALE PROPOSAL {hunk_num} (hash mismatch — skipped) ────"),
+                        warn_style.add_modifier(Modifier::BOLD),
+                    )));
+                    lines.push(Line::from(Span::styled(
+                        format!(
+                            "  Expected: {}  Actual: {}",
+                            stale.expected_hash, stale.actual_hash
+                        ),
+                        Style::default().fg(theme.base.muted),
+                    )));
+                    lines.push(Line::from(Span::styled(
+                        "  Resolve manually: [o]urs  [t]heirs  [b]oth  [?] Details  [Esc] Dismiss",
+                        Style::default().fg(theme.base.muted),
+                    )));
+                    lines.push(Line::from(Span::styled(
+                        "────────────────────",
+                        warn_style.add_modifier(Modifier::BOLD),
+                    )));
                 } else if is_current && ai_state.pending_hunk == Some(hunk.id) {
                     // Loading spinner
                     let style = theme.conflict.unresolved;
@@ -318,6 +395,32 @@ pub(super) fn build_result_document<'a>(
                     lines.push(Line::from(Span::styled(
                         "────────────────────",
                         style.add_modifier(Modifier::BOLD),
+                    )));
+                } else if let Some(proposal) = proposal_state.proposal_for(hunk.id) {
+                    // Non-current hunk with a ready external proposal
+                    let hunk_num = hunk_idx + 1;
+                    let conf_str = proposal.confidence.map_or_default(|c| format!(" ({c}%)"));
+                    lines.push(Line::from(Span::styled(
+                        format!("──── proposal {hunk_num}{conf_str} ────"),
+                        Style::default()
+                            .fg(theme.base.accent)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                    lines.push(Line::from(Span::styled(
+                        "  [Enter] Accept  [?] Rationale  [o/t/b] Override",
+                        Style::default().fg(theme.base.muted),
+                    )));
+                } else if proposal_state.has_stale_for(hunk.id) {
+                    // Non-current hunk with a stale external proposal
+                    let style = theme.conflict.unresolved;
+                    let hunk_num = hunk_idx + 1;
+                    lines.push(Line::from(Span::styled(
+                        format!("──── stale proposal {hunk_num} (hash mismatch) ────"),
+                        style.add_modifier(Modifier::BOLD),
+                    )));
+                    lines.push(Line::from(Span::styled(
+                        "  Resolve manually: [o]urs  [t]heirs  [b]oth",
+                        Style::default().fg(theme.base.muted),
                     )));
                 } else {
                     // Unresolved: show placeholder

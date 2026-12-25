@@ -145,6 +145,7 @@ where
     if let Some(session) = app.session.as_mut() {
         match session.set_resolution(hunk_id, resolution.clone()) {
             Ok(()) => {
+                app.proposal_state.remove(hunk_id);
                 app.action_history.record(Action::SetResolution {
                     hunk_id,
                     old: prev,

@@ -17,7 +17,9 @@ use weavr_core::HunkState;
 use crate::input::InputMode;
 use crate::{App, FocusedPane};
 
-use super::document::{build_base_document, build_result_document, build_side_document};
+use super::document::{
+    build_base_document, build_result_document, build_side_document, ResultSuggestions,
+};
 use super::PaneSide;
 
 /// Renders the left pane showing the "ours" side of the document.
@@ -227,8 +229,11 @@ pub fn render_result_pane(frame: &mut Frame, area: Rect, app: &App) {
             session.hunks(),
             app.current_hunk_index(),
             theme,
-            app.ai_state(),
-            app.ast_state(),
+            &ResultSuggestions {
+                ai: app.ai_state(),
+                ast: app.ast_state(),
+                proposals: app.proposal_state(),
+            },
             highlight_doc,
         ),
         None => vec![Line::from(Span::styled(
@@ -443,10 +448,81 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, app: &App) {
 
     let diff3_indicator = if app.show_base_pane() { " | diff3" } else { "" };
 
-    let full_status =
+    let prefix =
         format!("{status_text}{undo_redo_indicator}{diff3_indicator}{ai_indicator}{ast_indicator}");
+    let prefix_width = Span::raw(&prefix).width();
+    let available_width = usize::from(area.width).saturating_sub(prefix_width);
+
+    // Add external proposal indicator (with width-aware rationale summary when on an unresolved proposal hunk)
+    let proposal_indicator = build_proposal_status_indicator(app, available_width);
+
+    let full_status = format!("{prefix}{proposal_indicator}");
     let status = Paragraph::new(full_status).style(theme.ui.status.bg(theme.base.background));
     frame.render_widget(status, area);
+}
+
+/// Builds the status bar indicator for external proposals on the active file/hunk,
+/// fitting the rationale summary within `available_width` terminal columns.
+fn build_proposal_status_indicator(app: &App, available_width: usize) -> String {
+    let state = app.proposal_state();
+    if let Some(hunk_id) = crate::proposal::current_unresolved_hunk_id(app) {
+        if let Some(proposal) = state.proposal_for(hunk_id) {
+            let badge = proposal
+                .confidence
+                .map_or_else(|| "Proposal".to_string(), |c| format!("Proposal ({c}%)"));
+            if let Some(ref rationale) = proposal.rationale {
+                let first_line = rationale
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .map_or("", str::trim);
+                if !first_line.is_empty() {
+                    let lead = format!(" | {badge}: ");
+                    let lead_width = Span::raw(&lead).width();
+                    let summary_budget = available_width.saturating_sub(lead_width);
+                    if summary_budget >= 4 {
+                        let summary = truncate_display_width(first_line, summary_budget);
+                        return format!("{lead}{summary}");
+                    }
+                    return format!(" | {badge}");
+                }
+            }
+            return format!(" | {badge} [Enter: accept]");
+        }
+        if state.has_stale_for(hunk_id) {
+            return " | Proposal [STALE: hash mismatch]".to_string();
+        }
+    }
+
+    match (state.pending_count(), state.stale_count()) {
+        (0, 0) => String::new(),
+        (p, 0) => format!(" | Proposals: {p} left"),
+        (0, s) => format!(" | Proposals: {s} stale"),
+        (p, s) => format!(" | Proposals: {p} left, {s} stale"),
+    }
+}
+
+/// Truncates `text` to fit within `max_width` terminal display columns,
+/// appending `"..."` when trimmed.
+fn truncate_display_width(text: &str, max_width: usize) -> String {
+    if Span::raw(text).width() <= max_width {
+        return text.to_string();
+    }
+    let ellipsis = "...";
+    let budget = max_width.saturating_sub(ellipsis.len());
+    let mut out = String::new();
+    let mut width = 0usize;
+    let mut buf = [0u8; 4];
+    for ch in text.chars() {
+        let s = ch.encode_utf8(&mut buf);
+        let ch_width = Span::raw(&*s).width();
+        if width + ch_width > budget {
+            break;
+        }
+        out.push(ch);
+        width += ch_width;
+    }
+    out.push_str(ellipsis);
+    out
 }
 
 #[cfg(test)]
@@ -560,5 +636,18 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn truncate_display_width_respects_columns_and_wide_chars() {
+        assert_eq!(truncate_display_width("short", 10), "short");
+        let trimmed = truncate_display_width("hello world from weavr", 10);
+        assert!(Span::raw(&trimmed).width() <= 10);
+        assert!(trimmed.ends_with("..."));
+
+        // CJK characters occupy 2 terminal columns each
+        let cjk = truncate_display_width("日本語テスト文字列", 9);
+        assert!(Span::raw(&cjk).width() <= 9);
+        assert!(cjk.ends_with("..."));
     }
 }

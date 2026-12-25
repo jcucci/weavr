@@ -78,12 +78,27 @@ pub fn draw(frame: &mut Frame, app: &App) {
             Dialog::AiExplanation(ref text) => {
                 overlay::render_ai_explanation_overlay(frame, frame.area(), app.theme(), text);
             }
+            Dialog::ProposalExplanation(ref state) => {
+                overlay::render_proposal_explanation_overlay(
+                    frame,
+                    frame.area(),
+                    app.theme(),
+                    state,
+                );
+            }
             Dialog::StagingPrompt => {
                 overlay::render_staging_prompt_dialog(frame, frame.area(), app.theme());
             }
             Dialog::FileList(ref state) => {
                 if let Some(ref ws) = app.workspace {
-                    overlay::render_file_list_overlay(frame, frame.area(), app.theme(), state, ws);
+                    overlay::render_file_list_overlay(
+                        frame,
+                        frame.area(),
+                        app.theme(),
+                        state,
+                        ws,
+                        app.proposal_state(),
+                    );
                 }
             }
         }
@@ -178,5 +193,95 @@ mod tests {
         // Test with Catppuccin Mocha
         let app_mocha = App::with_theme(ThemeName::CatppuccinMocha);
         terminal.draw(|frame| draw(frame, &app_mocha)).unwrap();
+    }
+
+    #[test]
+    fn draw_renders_proposal_ghost_text_status_and_overlay() {
+        use crate::proposal::{Proposal, ProposalState, StaleProposal};
+        use std::path::PathBuf;
+        use weavr_core::{HunkId, ManifestStrategy, MergeSession, Resolution};
+
+        let content = concat!(
+            "<<<<<<< HEAD\nours1\n=======\ntheirs1\n>>>>>>> branch\n",
+            "middle\n",
+            "<<<<<<< HEAD\nours2\n=======\ntheirs2\n>>>>>>> branch\n"
+        );
+        let session = MergeSession::from_conflicted(content, PathBuf::from("lib.rs")).unwrap();
+
+        let mut proposals = ProposalState::default();
+        proposals.proposals.insert(
+            HunkId(0),
+            Proposal {
+                hunk_id: HunkId(0),
+                resolution: Resolution::manual("synthesized_result()".into()),
+                strategy: ManifestStrategy::Manual,
+                confidence: Some(92),
+                rationale: Some("Preserved both error variants".into()),
+            },
+        );
+        proposals.stale.insert(
+            HunkId(1),
+            StaleProposal {
+                hunk_id: HunkId(1),
+                expected_hash: "1111222233334444".into(),
+                actual_hash: "5555666677778888".into(),
+                strategy: ManifestStrategy::Right,
+                confidence: Some(75),
+                rationale: Some("Outdated".into()),
+            },
+        );
+
+        let mut app = App::new();
+        app.set_session(session);
+        app.set_proposals(proposals);
+
+        let backend = TestBackend::new(120, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        // Render with ready proposal active on hunk 0
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let rendered = buffer_to_string(terminal.backend().buffer());
+        assert!(
+            rendered.contains("Proposal (92%) [manual]"),
+            "expected proposal header in:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("synthesized_result()"),
+            "expected ghost text in:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("Preserved both error variants"),
+            "expected rationale summary in status bar:\n{rendered}"
+        );
+
+        // Open rationale overlay and render
+        crate::proposal::show_explanation(&mut app);
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let overlay_rendered = buffer_to_string(terminal.backend().buffer());
+        assert!(overlay_rendered.contains("Proposal Rationale"));
+        assert!(overlay_rendered.contains("Confidence: 92%"));
+        assert!(overlay_rendered.contains("Preserved both error variants"));
+
+        // Close dialog, move to stale hunk 1, verify stale warning renders
+        app.close_dialog();
+        app.next_hunk();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let stale_rendered = buffer_to_string(terminal.backend().buffer());
+        assert!(
+            stale_rendered.contains("STALE PROPOSAL"),
+            "expected stale warning banner:\n{stale_rendered}"
+        );
+        assert!(stale_rendered.contains("STALE: hash mismatch"));
+    }
+
+    fn buffer_to_string(buffer: &ratatui::buffer::Buffer) -> String {
+        let mut out = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                out.push_str(buffer.cell((x, y)).unwrap().symbol());
+            }
+            out.push('\n');
+        }
+        out
     }
 }
