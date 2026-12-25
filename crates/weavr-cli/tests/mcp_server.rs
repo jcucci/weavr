@@ -267,6 +267,10 @@ mod mcp_enabled {
         client.finish();
     }
 
+    fn norm_path(path: &str) -> String {
+        path.replace('\\', "/")
+    }
+
     #[test]
     #[allow(clippy::too_many_lines)]
     fn end_to_end_git_workflow_over_stdio() {
@@ -276,11 +280,11 @@ mod mcp_enabled {
 
         // 1. list_conflicts discovers both conflicted files
         let listed = client.call_tool_json("list_conflicts", &json!({ "vcs": "git" }));
-        let mut conflicted: Vec<&str> = listed["conflicted_files"]
+        let mut conflicted: Vec<String> = listed["conflicted_files"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|v| v.as_str().unwrap())
+            .map(|v| norm_path(v.as_str().unwrap()))
             .collect();
         conflicted.sort_unstable();
         assert_eq!(conflicted, vec!["src/config.ts", "src/lib.rs"]);
@@ -296,7 +300,10 @@ mod mcp_enabled {
         );
         let files = inspected["files"].as_array().unwrap();
         assert_eq!(files.len(), 2);
-        let rs_file = files.iter().find(|f| f["file"] == "src/lib.rs").unwrap();
+        let rs_file = files
+            .iter()
+            .find(|f| norm_path(f["file"].as_str().unwrap()) == "src/lib.rs")
+            .unwrap();
         assert_eq!(rs_file["language"], "rust");
         assert_eq!(rs_file["format"], "git");
         assert_eq!(rs_file["hunks"].as_array().unwrap().len(), 2);
@@ -335,7 +342,7 @@ mod mcp_enabled {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|r| r["path"] == "src/lib.rs")
+                .find(|r| norm_path(r["path"].as_str().unwrap()) == "src/lib.rs")
                 .unwrap();
             assert_eq!(rs_ast["hunks_resolved"], 1);
             assert_eq!(rs_ast["unresolved_hunks"], json!([1]));
@@ -354,7 +361,7 @@ mod mcp_enabled {
             for hunk in hunks {
                 let id = hunk["id"].as_u64().unwrap();
                 let hash = hunk["content_hash"].as_str().unwrap();
-                if path == "src/config.ts" {
+                if norm_path(path) == "src/config.ts" {
                     // Multiline manual code with single quotes, double quotes, backticks, escapes
                     let content =
                         "  const combined = `main + \"feature\" ('\\n')`;\n  return combined;";
