@@ -6,6 +6,35 @@ The primary workflow is **bring your own coding agent** (Claude Code, Codex, Cur
 
 Direct LLM API providers (`weavr-ai`) remain available as an **optional legacy standalone mode** for environments without an external coding agent.
 
+## Portable Agent Skill
+
+weavr ships a portable [Agent Skill](../skills/weavr/SKILL.md) (`skills/weavr/SKILL.md`) following the open `SKILL.md` standard. Unlike an MCP server, a skill has near-zero idle context cost (only its short description is loaded until a conflict occurs), needs no background daemon, and works uniformly across Claude Code, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, and any other coding agent with shell access.
+
+### Install with `skills` CLI
+
+```bash
+npx skills add jcucci/weavr
+```
+
+### Manual install (copy or symlink)
+
+Clone or download this repository and copy or symlink `skills/weavr/` into your agent's skills directory (project-local or user-global):
+
+| Agent / Harness | Project-local path | User-global path |
+|-----------------|--------------------|------------------|
+| Universal (Antigravity, OpenCode, Codex, etc.) | `.agents/skills/weavr` | `~/.agents/skills/weavr` |
+| Claude Code | `.claude/skills/weavr` | `~/.claude/skills/weavr` |
+| Codex | `.codex/skills/weavr` | `~/.codex/skills/weavr` |
+| Cursor | `.cursor/skills/weavr` | `~/.cursor/skills/weavr` |
+| Gemini CLI | `.gemini/skills/weavr` | `~/.gemini/skills/weavr` |
+
+Example (symlink into `~/.agents/skills/weavr`):
+
+```bash
+mkdir -p ~/.agents/skills
+ln -s /path/to/weavr/skills/weavr ~/.agents/skills/weavr
+```
+
 ## Agent-First Workflow (Primary)
 
 Coding agents already running in your repository can read surrounding modules, types, git history, and run your test suite—producing dramatically higher-quality merges than isolated single-hunk API calls.

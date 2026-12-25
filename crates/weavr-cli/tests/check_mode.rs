@@ -132,3 +132,57 @@ fn check_json_quiet_still_suppresses() {
         .code(1)
         .stdout(predicates::str::is_empty());
 }
+
+#[test]
+fn check_jj_snapshot_conflict_exits_1() {
+    let jj_snapshot = "\
+before
+<<<<<<< Conflict 1 of 1
++++++++ Side #1
+left
+------- Base
+base
++++++++ Side #2
+right
+>>>>>>> Conflict 1 of 1
+after
+";
+    let f = temp_file(jj_snapshot);
+
+    let output = weavr_cmd()
+        .args(["--check", "--format=json", f.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    assert_eq!(json["total_conflicts"], 1);
+    assert_eq!(json["files"][0]["conflict_count"], 1);
+}
+
+#[test]
+fn check_jj_diff_conflict_exits_1() {
+    let jj_diff = "\
+before
+<<<<<<< Conflict 1 of 1
++++++++ Side #1
+left
+%%%%%%% Side #2
+ ctx
+-base
++right
+>>>>>>> Conflict 1 of 1
+after
+";
+    let f = temp_file(jj_diff);
+
+    let output = weavr_cmd()
+        .args(["--check", "--format=json", f.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    assert_eq!(json["total_conflicts"], 1);
+    assert_eq!(json["files"][0]["conflict_count"], 1);
+}
