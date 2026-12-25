@@ -51,7 +51,7 @@ cargo doc --workspace --no-deps
 | `weavr-git`  | Git integration                                           |
 | `weavr-vcs`  | VCS abstraction layer                                     |
 | `weavr-jj`   | Jujutsu (jj) integration                                  |
-| `weavr-ai`   | AI provider integrations                                  |
+| `weavr-ai`   | Optional legacy direct LLM API providers (opt-in)         |
 | `weavr-ast`  | AST-based merge (tree-sitter, syn)                        |
 
 ## Golden rules

@@ -85,9 +85,9 @@ When launched with `weavr --proposals <PATH>` (or `--proposals -` for stdin), ex
 | `:accept-all` | Accept all remaining valid proposals in the current file (skips already-resolved and stale hunks) |
 | `:w` / `:wq` / `:wa` | Write reviewed resolutions (and optionally stage) |
 
-### AI (when configured)
+### Direct AI (optional legacy mode, when configured)
 
-Requires the `ai` feature. See [AI integration](ai.md).
+Requires compiling with an `ai-*` feature (`weavr-ai`). For external coding agents, prefer [Proposal review (`--proposals`)](#proposal-review---proposals). See [AI integration](ai.md).
 
 | Key | Action |
 |-----|--------|

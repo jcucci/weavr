@@ -82,20 +82,6 @@ pub fn build_help_sections(map: &KeybindingMap) -> Vec<HelpSection> {
             ],
         },
         HelpSection {
-            title: "AI (when configured)",
-            bindings: vec![
-                binding(map, Action::AiSuggest, "AI suggest (current hunk)"),
-                binding(map, Action::AiSuggestAll, "AI suggest (all unresolved)"),
-                binding(
-                    map,
-                    Action::AiExplainOrHelp,
-                    "Help / AI explain (when suggestion shown)",
-                ),
-                binding(map, Action::FocusResult, "Accept AI suggestion"),
-                binding(map, Action::DismissAiSuggestion, "Dismiss AI suggestion"),
-            ],
-        },
-        HelpSection {
             title: "Proposals (--proposals)",
             bindings: vec![
                 binding(map, Action::FocusResult, "Accept current proposal"),
@@ -109,6 +95,20 @@ pub fn build_help_sections(map: &KeybindingMap) -> Vec<HelpSection> {
                     key: ":accept-all".to_string(),
                     description: "Accept all remaining valid proposals in file",
                 },
+            ],
+        },
+        HelpSection {
+            title: "Direct AI (optional, when configured)",
+            bindings: vec![
+                binding(map, Action::AiSuggest, "AI suggest (current hunk)"),
+                binding(map, Action::AiSuggestAll, "AI suggest (all unresolved)"),
+                binding(
+                    map,
+                    Action::AiExplainOrHelp,
+                    "Help / AI explain (when suggestion shown)",
+                ),
+                binding(map, Action::FocusResult, "Accept AI suggestion"),
+                binding(map, Action::DismissAiSuggestion, "Dismiss AI suggestion"),
             ],
         },
         HelpSection {

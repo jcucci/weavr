@@ -371,7 +371,7 @@ fn resolve_ai_proposal(
     _ai: &AiHandle<'_>,
 ) -> Result<Option<Resolution>, CliError> {
     Err(CliError::InvalidArgs(
-        "\"strategy\": \"ai\" requires the 'ai' feature (compile with --features ai-claude, ai-openai, or ai-local)".into(),
+        "\"strategy\": \"ai\" requires the 'ai' feature (optional legacy direct-API mode; compile with --features ai-claude, ai-openai, or ai-local, or supply agent-generated proposals via \"strategy\": \"manual\")".into(),
     ))
 }
 

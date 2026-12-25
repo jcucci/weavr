@@ -494,7 +494,7 @@ pub(crate) fn try_ai_resolve(
     _metadata: &mut Vec<HunkMeta>,
 ) -> Result<HunkDecision, CliError> {
     Err(CliError::InvalidArgs(
-        "--strategy=ai requires the 'ai' feature (compile with --features ai-claude, ai-openai, or ai-local)".into(),
+        "--strategy=ai requires the 'ai' feature (optional legacy direct-API mode; compile with --features ai-claude, ai-openai, or ai-local, or use an external coding agent via `weavr inspect` + `weavr resolve` / `--proposals`)".into(),
     ))
 }
 

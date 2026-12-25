@@ -20,6 +20,8 @@ workspace = true
 [features]
 default = ["jj", "ast-all"]
 jj = ["dep:weavr-jj"]
+# Optional legacy direct LLM API providers (excluded from default builds;
+# external coding agents use `weavr inspect` / `resolve` / `--proposals` with zero HTTP deps)
 ai = ["dep:weavr-ai", "dep:tokio"]
 ai-claude = ["ai", "weavr-ai/ai-claude"]
 ai-openai = ["ai", "weavr-ai/ai-openai"]
