@@ -15,10 +15,13 @@ mod error;
 mod headless;
 mod init;
 mod inspect;
+#[cfg(feature = "mcp")]
+mod mcp;
 mod merge_driver;
 mod output;
 mod proposals;
 mod resolve;
+mod service;
 mod tui;
 
 use clap::Parser;
@@ -128,6 +131,12 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
                 let cfg = WeavrConfig::from_raw(&raw_config)?;
                 return resolve::run(args, &cfg);
             }
+            #[cfg(feature = "mcp")]
+            cli::Command::Mcp(args) => {
+                let raw_config = config::load_config(cli.config.as_deref())?;
+                let cfg = WeavrConfig::from_raw(&raw_config)?;
+                return mcp::run(args, &cfg);
+            }
         }
     }
 
@@ -139,36 +148,31 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
         ));
     }
 
-    let backend = discovery::discover_backend(cli.vcs);
-
     // Mode: List conflicted files
     if cli.list {
-        let backend = backend
-            .as_deref()
-            .ok_or(CliError::Vcs(weavr_vcs::VcsError::NotInRepo))?;
-        discovery::list_conflicted_files(backend, format)?;
+        let json = service::list_conflicts(cli.vcs)?;
+        match format {
+            OutputFormat::Json => output::print_json(&json)?,
+            OutputFormat::Text => {
+                if json.conflicted_files.is_empty() {
+                    println!("No conflicted files found");
+                } else {
+                    for file in json.conflicted_files {
+                        println!("{}", file.display());
+                    }
+                }
+            }
+        }
         return Ok(exit_codes::SUCCESS);
     }
 
     // Mode: Check for conflicts
     if cli.check {
-        let files = if cli.files.is_empty() {
-            let backend = backend
-                .as_deref()
-                .ok_or(CliError::Vcs(weavr_vcs::VcsError::NotInRepo))?;
-            discovery::discover_conflicted_files(backend)?
-        } else {
-            cli.files.clone()
-        };
-
-        let results: Vec<check::CheckResult> = files
-            .iter()
-            .map(|p| check::check_file(p))
-            .collect::<Result<_, _>>()?;
-        let has_conflicts = results.iter().any(|r| r.conflict_count > 0);
+        let summary = service::check_conflicts(&cli.files, cli.vcs)?;
+        let has_conflicts = summary.has_conflicts();
 
         if !cli.quiet {
-            if results.is_empty() {
+            if summary.results.is_empty() {
                 match format {
                     OutputFormat::Json => {
                         let json = output::JsonCheckOutput {
@@ -180,7 +184,7 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
                     OutputFormat::Text => println!("No conflicted files found"),
                 }
             } else {
-                check::print_summary(&results, format)?;
+                check::print_summary(&summary.results, format)?;
             }
         }
 
@@ -190,6 +194,8 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
             exit_codes::SUCCESS
         });
     }
+
+    let backend = discovery::discover_backend(cli.vcs);
 
     // Load and resolve configuration (layers 1-4)
     let raw_config = config::load_config(cli.config.as_deref())?;
@@ -239,46 +245,7 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
 
     // Mode: Headless
     if cli.headless {
-        let strategy = config.default_strategy;
-
-        // Build AST handle for headless mode
-        #[cfg(feature = "ast")]
-        let ast_strategy;
-        #[cfg(feature = "ast")]
-        let ast_handle = if config.ast.enabled {
-            ast_strategy = tui::build_ast_strategy(&config.ast);
-            headless::AstHandle::some(&ast_strategy)
-        } else {
-            headless::AstHandle::disabled()
-        };
-        #[cfg(not(feature = "ast"))]
-        let ast_handle = headless::AstHandle::none();
-
-        // Build AI handle for headless mode
-        #[cfg(feature = "ai")]
-        let ai_built;
-        #[cfg(feature = "ai")]
-        let ai_handle = if strategy == cli::Strategy::Ai {
-            ai_built = validate_and_build_ai(&config.ai)?;
-            headless::AiHandle::some(&ai_built.1, &ai_built.0)
-        } else {
-            headless::AiHandle::none()
-        };
-        #[cfg(not(feature = "ai"))]
-        let ai_handle = headless::AiHandle::none();
-
         let is_json = format == OutputFormat::Json;
-        let mut json_results: Vec<output::JsonHeadlessFile> = Vec::new();
-        let mut any_unresolved = false;
-
-        let strategy_name = match strategy {
-            cli::Strategy::Left => "left",
-            cli::Strategy::Right => "right",
-            cli::Strategy::Both => "both",
-            cli::Strategy::Ast => "ast",
-            cli::Strategy::Ai => "ai",
-        };
-
         let ambiguity = if cli.partial {
             headless::AmbiguityPolicy::PreserveMarkers
         } else if let Some(fallback) = cli.fallback_strategy {
@@ -289,69 +256,48 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
             headless::AmbiguityPolicy::DefaultLeft
         };
 
-        // Process all files before writing so errors (such as --fail-on-ambiguous)
-        // never leave earlier files partially modified on disk.
-        let mut results = Vec::with_capacity(files.len());
-        for path in &files {
-            results.push(headless::process_file(
-                path,
-                strategy,
-                config.deduplicate,
-                &ast_handle,
-                &ai_handle,
+        let targets: Vec<discovery::ResolvedTarget> = files
+            .into_iter()
+            .map(|path| discovery::ResolvedTarget {
+                display_path: path.clone(),
+                read_path: path,
+            })
+            .collect();
+
+        let outcome = service::run_headless_targets(
+            &targets,
+            &service::HeadlessRunOptions {
+                strategy: config.default_strategy,
+                dedupe: config.deduplicate,
+                dry_run: cli.dry_run,
+                auto_stage: config.auto_stage,
                 ambiguity,
-            )?);
-        }
+            },
+            &config,
+            backend.as_deref(),
+        )?;
 
-        for result in &results {
-            let is_partial = result.is_partial();
-            if is_partial {
-                any_unresolved = true;
-            }
-            let written = !cli.dry_run;
-
-            if is_json {
-                json_results.push(output::JsonHeadlessFile {
-                    path: result.path.clone(),
-                    hunks_resolved: result.hunks_resolved,
-                    unresolved_hunks: result.unresolved_hunks.clone(),
-                    strategy: strategy_name.to_string(),
-                    written,
-                    hunks: result
-                        .hunk_metadata
-                        .iter()
-                        .map(output::JsonHunkResult::from)
-                        .collect(),
-                });
-                // Still write the file (or skip for dry-run), just suppress text output
-                if written {
-                    std::fs::write(&result.path, &result.output)?;
-                }
-            } else {
-                headless::write_or_print(result, cli.dry_run)?;
-            }
-
-            if config.auto_stage && !cli.dry_run && !is_partial {
-                if let Some(ref backend) = backend {
-                    match backend.stage_file(&result.path) {
-                        Ok(()) => {
-                            if !is_json {
-                                println!("{}: staged", result.path.display());
-                            }
-                        }
-                        Err(e) => eprintln!("{}: staging failed: {e}", result.path.display()),
-                    }
-                }
-            }
+        for warning in &outcome.warnings {
+            eprintln!("{warning}");
         }
 
         if is_json {
-            output::print_json(&output::JsonHeadlessOutput {
-                results: json_results,
-            })?;
+            output::print_json(&outcome.json)?;
+        } else {
+            let staged_set: std::collections::HashSet<&std::path::Path> = outcome
+                .staged_paths
+                .iter()
+                .map(std::path::PathBuf::as_path)
+                .collect();
+            for result in &outcome.files {
+                headless::print_result(result, cli.dry_run);
+                if staged_set.contains(result.path.as_path()) {
+                    println!("{}: staged", result.path.display());
+                }
+            }
         }
 
-        if any_unresolved {
+        if outcome.any_unresolved {
             return Ok(exit_codes::UNRESOLVED);
         }
 

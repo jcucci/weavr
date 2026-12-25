@@ -193,6 +193,27 @@ weavr inspect --context-lines 8 --include-ast-preview > conflicts.json
 weavr resolve --format=json --resolutions manifest.json
 ```
 
+### `weavr mcp`
+
+Run a lightweight synchronous stdio MCP server over newline-delimited JSON-RPC 2.0 (requires compiling with `--features mcp`; zero extra crate dependencies).
+
+```bash
+weavr mcp [OPTIONS]
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--vcs` | `auto` | Default VCS backend when a tool call omits `vcs` (`auto\|git\|jj`) |
+
+Exposes 5 tools directly over the shared internal CLI service layer:
+- `list_conflicts` (`readOnlyHint: true`) — discover conflicted files via Git or `jj`
+- `inspect_conflicts` (`readOnlyHint: true`) — return structured hunks, hashes, context, and optional AST previews
+- `ast_merge_conflicts` (`idempotentHint: true`) — run deterministic AST pre-pass (`partial` and `dry_run`)
+- `apply_resolutions` (`destructiveHint: true`) — apply hash-guarded per-hunk resolutions atomically (`dry_run`, `fail_on_ambiguous`), or write a `version: 1` manifest via `proposals_path` for `weavr --proposals` TUI review
+- `check_conflicts` (`readOnlyHint: true`) — verify zero conflict markers remain
+
+For guidance on choosing CLI + `SKILL.md` (default, zero idle context cost) vs. `weavr mcp` (sandboxed/IDE hosts), see [AI integration](ai.md#optional-stdio-mcp-server-weavr-mcp).
+
 ## Exit codes
 
 | Code | Meaning |

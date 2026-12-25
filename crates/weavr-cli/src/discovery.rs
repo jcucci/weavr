@@ -1,12 +1,92 @@
 //! VCS conflict file discovery and backend auto-detection.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use weavr_vcs::VcsBackend;
 
-use crate::cli::{OutputFormat, VcsChoice};
+use crate::cli::VcsChoice;
 use crate::error::CliError;
-use crate::output;
+
+/// A resolved target file pairing a CWD-relative display path with its concrete
+/// filesystem read/write path.
+pub(crate) struct ResolvedTarget {
+    /// Path emitted in output (valid relative to CWD).
+    pub display_path: PathBuf,
+    /// Concrete filesystem path to read/write.
+    pub read_path: PathBuf,
+}
+
+/// Computes `target` relative to `base` when both share a root prefix.
+fn relative_path(target: &Path, base: &Path) -> Option<PathBuf> {
+    let target_comps: Vec<Component<'_>> = target.components().collect();
+    let base_comps: Vec<Component<'_>> = base.components().collect();
+
+    let common = target_comps
+        .iter()
+        .zip(base_comps.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+
+    if common == 0 {
+        return None;
+    }
+
+    let mut rel = PathBuf::new();
+    for _ in common..base_comps.len() {
+        rel.push("..");
+    }
+    for comp in &target_comps[common..] {
+        rel.push(comp.as_os_str());
+    }
+    Some(rel)
+}
+
+/// Resolves target files from explicit paths or auto-discovery via VCS.
+///
+/// When auto-discovering via VCS, each file is read from `backend.root().join(rel)`
+/// (never probing CWD first, avoiding decoy same-name files) and emitted as a path
+/// valid from the current working directory so downstream commands work from any
+/// subdirectory.
+pub(crate) fn resolve_target_paths(
+    files: &[PathBuf],
+    vcs: VcsChoice,
+) -> Result<Vec<ResolvedTarget>, CliError> {
+    if files.is_empty() {
+        let backend = discover_backend(vcs).ok_or(CliError::Vcs(weavr_vcs::VcsError::NotInRepo))?;
+        let root = backend.root().to_path_buf();
+        let discovered = discover_conflicted_files(backend.as_ref())?;
+        let cwd_canon = std::env::current_dir()
+            .ok()
+            .and_then(|d| std::fs::canonicalize(d).ok());
+
+        let targets = discovered
+            .into_iter()
+            .map(|rel| {
+                let read_path = root.join(&rel);
+                let display_path = cwd_canon
+                    .as_deref()
+                    .and_then(|cwd| {
+                        let abs = std::fs::canonicalize(&read_path).ok()?;
+                        relative_path(&abs, cwd)
+                    })
+                    .unwrap_or(rel);
+                ResolvedTarget {
+                    display_path,
+                    read_path,
+                }
+            })
+            .collect();
+        Ok(targets)
+    } else {
+        Ok(files
+            .iter()
+            .map(|p| ResolvedTarget {
+                display_path: p.clone(),
+                read_path: p.clone(),
+            })
+            .collect())
+    }
+}
 
 /// Discovers the VCS backend based on the user's choice.
 ///
@@ -104,32 +184,4 @@ pub fn resolve_files(
             Ok(valid)
         }
     }
-}
-
-/// Lists conflicted files to stdout.
-pub fn list_conflicted_files(
-    backend: &dyn VcsBackend,
-    format: OutputFormat,
-) -> Result<(), CliError> {
-    let files = discover_conflicted_files(backend)?;
-
-    match format {
-        OutputFormat::Json => {
-            let json = output::JsonListOutput {
-                conflicted_files: files,
-            };
-            output::print_json(&json)?;
-        }
-        OutputFormat::Text => {
-            if files.is_empty() {
-                println!("No conflicted files found");
-            } else {
-                for file in files {
-                    println!("{}", file.display());
-                }
-            }
-        }
-    }
-
-    Ok(())
 }

@@ -12,12 +12,12 @@ pub struct CheckResult {
     pub conflict_count: usize,
 }
 
-/// Reads a file and counts conflict hunks using the core parser.
-pub fn check_file(path: &Path) -> Result<CheckResult, CliError> {
-    if !path.exists() {
-        return Err(CliError::FileNotFound(path.to_path_buf()));
+/// Reads a file from `read_path` and counts conflict hunks, reporting `display_path`.
+pub fn check_file_at(read_path: &Path, display_path: &Path) -> Result<CheckResult, CliError> {
+    if !read_path.exists() {
+        return Err(CliError::FileNotFound(display_path.to_path_buf()));
     }
-    let content = std::fs::read_to_string(path)?;
+    let content = std::fs::read_to_string(read_path)?;
     let has_markers = weavr_core::detect_format(&content).is_some();
     let conflict_count = if has_markers {
         let parsed = weavr_core::parse_conflict_markers(&content)?;
@@ -26,26 +26,32 @@ pub fn check_file(path: &Path) -> Result<CheckResult, CliError> {
         0
     };
     Ok(CheckResult {
-        path: path.to_path_buf(),
+        path: display_path.to_path_buf(),
         conflict_count,
     })
+}
+
+/// Converts check results into the structured JSON output type.
+#[must_use]
+pub fn to_json_output(results: &[CheckResult]) -> output::JsonCheckOutput {
+    let total_conflicts = results.iter().map(|r| r.conflict_count).sum();
+    output::JsonCheckOutput {
+        files: results
+            .iter()
+            .map(|r| output::JsonCheckFile {
+                path: r.path.clone(),
+                conflict_count: r.conflict_count,
+            })
+            .collect(),
+        total_conflicts,
+    }
 }
 
 /// Prints a per-file summary and totals line.
 pub fn print_summary(results: &[CheckResult], format: OutputFormat) -> Result<(), CliError> {
     match format {
         OutputFormat::Json => {
-            let total_conflicts = results.iter().map(|r| r.conflict_count).sum();
-            let json = output::JsonCheckOutput {
-                files: results
-                    .iter()
-                    .map(|r| output::JsonCheckFile {
-                        path: r.path.clone(),
-                        conflict_count: r.conflict_count,
-                    })
-                    .collect(),
-                total_conflicts,
-            };
+            let json = to_json_output(results);
             output::print_json(&json)?;
         }
         OutputFormat::Text => {
