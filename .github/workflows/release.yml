@@ -84,9 +84,9 @@ jobs:
       - name: Build
         run: |
           if [ "${{ matrix.use-cross }}" = "true" ]; then
-            cross build --release --target ${{ matrix.target }} -p weavr-cli --features ai-all,ast-all
+            cross build --release --target ${{ matrix.target }} -p weavr-cli
           else
-            cargo build --release --target ${{ matrix.target }} -p weavr-cli --features ai-all,ast-all
+            cargo build --release --target ${{ matrix.target }} -p weavr-cli
           fi
         shell: bash
 

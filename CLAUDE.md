@@ -49,7 +49,7 @@ The core philosophy is:
 - `weavr-core` — Pure merge logic (no I/O, no Git, no UI, no network)
 - `weavr-tui` — Terminal UI (ratatui)
 - `weavr-cli` — CLI entry point
-- `weavr-ai` — AI provider integrations
+- `weavr-ai` — Optional legacy direct LLM API providers (opt-in, excluded from default builds)
 - `weavr-git` — Git integration
 
 ## Contribution Guidelines
@@ -61,14 +61,16 @@ The core philosophy is:
 
 ## AI Agent Guidance
 
+The primary AI workflow in weavr is **agent-first**: external coding agents use `weavr inspect` -> optional AST pre-pass (`weavr --headless --strategy ast --partial`) -> hash-guarded JSON manifests -> `weavr --proposals` (TUI review) or `weavr resolve` (when explicitly authorized). Built-in direct API providers (`weavr-ai`, `--features ai-*`) are optional/legacy standalone mode excluded from default builds.
+
 AI agents may:
-- Propose merge strategies
-- Suggest resolutions
+- Propose merge strategies and hash-guarded resolution manifests
+- Suggest resolutions with confidence scores and rationales
 - Generate explanations
 
 AI agents must not:
 - Apply changes without explicit user confirmation
 - Modify merge results implicitly
-- Bypass validation rules
+- Bypass validation rules or `expected_hash` checks
 
 All AI-assisted features must be opt-in and clearly labeled.

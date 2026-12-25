@@ -1,9 +1,14 @@
-//! AI integration bridge for the TUI.
+//! Optional legacy direct-AI integration bridge for the TUI.
 //!
 //! This module provides channel-based communication between the synchronous
-//! TUI event loop and an async AI background worker. The TUI sends commands
-//! and receives events via `std::sync::mpsc` channels, requiring no async
-//! runtime dependency in this crate.
+//! TUI event loop and an async AI background worker used when `weavr-cli` is
+//! compiled with one of the optional legacy `ai-*` direct-API features. The
+//! TUI sends commands and receives events via `std::sync::mpsc` channels,
+//! requiring no `weavr-ai` or async runtime dependency in this crate.
+//!
+//! External coding agent proposals (`weavr --proposals`) live in
+//! [`crate::proposal`] and work unconditionally in the default binary with
+//! zero coupling to this module or `weavr-ai`.
 //!
 //! The actual AI provider and tokio runtime live in `weavr-cli`, which
 //! constructs an [`AiHandle`] and passes it to [`App`].

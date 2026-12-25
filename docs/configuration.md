@@ -42,7 +42,7 @@ resolve_right = "t"
 [jj]
 squash_after_resolve = false # Run jj squash after all hunks resolved
 
-# Requires ai feature
+# Requires optional legacy ai feature (not needed for external coding agents)
 [ai]
 enabled = true
 provider = "claude"          # claude, openai, or local
@@ -72,7 +72,7 @@ auto_suggest = false
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `default` | string | `"left"` | Default resolution strategy: `left`, `right`, `both`, `ast`, `ai` (`ai` requires the ai feature) |
+| `default` | string | `"left"` | Default resolution strategy: `left`, `right`, `both`, `ast`, `ai` (`ai` requires the optional legacy `ai` feature) |
 | `deduplicate` | bool | `false` | Deduplicate lines when using accept-both |
 
 ### `[headless]`
@@ -117,7 +117,7 @@ See [TUI usage](tui.md) for the full list of default bindings and action names.
 
 ### `[ai]`
 
-*Requires the `ai` feature.* See [AI integration](ai.md) for full details.
+*Optional legacy standalone mode — requires compiling with an `ai-*` feature.* Not required for the primary external coding agent workflow (`weavr inspect` / `weavr resolve` / `weavr --proposals`). See [AI integration](ai.md) for full details.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|

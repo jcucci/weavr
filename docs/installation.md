@@ -7,7 +7,7 @@
 
 ## Install from source
 
-Default installation includes Jujutsu (`jj`) support and all AST language mergers (`ast-all`: Rust, C#, TypeScript, Go):
+Default installation (and prebuilt GitHub release binaries) includes Jujutsu (`jj`) support, all AST language mergers (`ast-all`: Rust, C#, TypeScript, Go), and full agent-first workflow support (`inspect`, `resolve`, `--proposals`) with zero HTTP or LLM API dependencies:
 
 ```bash
 cargo install weavr-cli
@@ -22,10 +22,10 @@ cargo install weavr-cli --no-default-features
 # Only Rust and TypeScript AST mergers
 cargo install weavr-cli --no-default-features --features ast-rust,ast-typescript
 
-# Add optional direct AI providers
+# Add optional legacy direct AI providers (standalone mode without an external coding agent)
 cargo install weavr-cli --features ai-claude
 
-# Everything (jj, all AST languages, all AI providers)
+# Everything (jj, all AST languages, all optional legacy direct AI providers)
 cargo install weavr-cli --features ai-all
 ```
 

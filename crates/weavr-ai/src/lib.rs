@@ -1,7 +1,13 @@
-//! AI provider integrations for weavr merge conflict resolver.
+//! Optional legacy direct LLM API providers for the weavr merge conflict resolver.
 //!
-//! This crate provides AI-assisted conflict resolution through various providers.
-//! All AI features are opt-in and suggestions **never auto-apply**.
+//! **Prefer external coding agents when available:** The primary AI workflow in
+//! `weavr` is agent-first (`weavr inspect` -> AST pre-pass -> external coding
+//! agent with full repository context -> `weavr --proposals` / `weavr resolve`),
+//! which works in the default binary with zero HTTP or API-key dependencies.
+//!
+//! This crate provides an opt-in standalone/legacy mode for environments without
+//! an external coding agent, calling LLM APIs directly per hunk. All AI features
+//! are opt-in and suggestions **never auto-apply**.
 //!
 //! # Feature Flags
 //!

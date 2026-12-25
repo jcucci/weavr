@@ -35,7 +35,7 @@ See [Installation](docs/installation.md) for feature flags and platform notes.
 |---------|-------------|------|
 | TUI | Three-pane merge view, inline editing, syntax highlighting | [TUI guide](docs/tui.md) |
 | Headless mode | Scriptable conflict resolution for CI pipelines | [CLI reference](docs/cli.md) |
-| AI suggestions | Per-hunk suggestions from Claude, OpenAI, or local models | [AI integration](docs/ai.md) |
+| AI / agent workflow | Bring-your-own coding agent (`inspect` / `resolve` / `--proposals`), plus optional legacy direct API providers | [AI integration](docs/ai.md) |
 | AST merge | Language-aware structural merging (Rust, C#, TypeScript, Go) | [AST merge](docs/ast-merge.md) |
 | Themes | 19 built-in themes + custom theme support | [Themes](docs/themes.md) |
 | Configuration | Layered TOML config with per-project overrides | [Configuration](docs/configuration.md) |
@@ -53,10 +53,10 @@ weavr uses Cargo feature flags for optional integrations:
 | `ast-csharp` | C# AST merge (tree-sitter) |
 | `ast-typescript` | TypeScript AST merge (tree-sitter) |
 | `ast-go` | Go AST merge (tree-sitter) |
-| `ai-claude` | Claude AI provider |
-| `ai-openai` | OpenAI provider |
-| `ai-local` | Local model support (Ollama) |
-| `ai-all` | All AI providers |
+| `ai-claude` | Claude direct API provider *(optional, legacy)* |
+| `ai-openai` | OpenAI direct API provider *(optional, legacy)* |
+| `ai-local` | Local model direct API provider — Ollama *(optional, legacy)* |
+| `ai-all` | All direct API providers *(optional, legacy)* |
 
 ```bash
 # Default install includes Jujutsu (jj) and all AST language mergers

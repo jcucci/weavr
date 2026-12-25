@@ -42,14 +42,33 @@ The core philosophy is:
 
 ## AI Agent Guidance
 
+The primary AI workflow in weavr is **agent-first**: external coding agents running inside the repository (with full codebase context, types, git history, and test runners) drive conflict inspection and resolution using the default zero-HTTP `weavr` binary.
+
+### Primary Workflow (Bring Your Own Coding Agent)
+
+1. **Inspect conflicts** with wider context and deterministic AST merge previews:
+   ```bash
+   weavr inspect --context-lines 8 --include-ast-preview
+   ```
+2. **Optional deterministic AST pre-pass** to clear unambiguous structural hunks while preserving markers for remaining conflicts:
+   ```bash
+   weavr --headless --strategy ast --partial
+   ```
+3. **Reason with repository context** and emit a versioned multi-file JSON manifest (`version: 1`) containing per-hunk `expected_hash`, `strategy`, `content` (for `manual`), `confidence`, and `rationale`.
+4. **Hand off for review or apply explicitly**:
+   - **Human review in TUI (recommended default):** `weavr --proposals proposals.json` (displays ghost-text previews, confidence, rationale, and stale-hash warnings; never auto-applies).
+   - **Atomic CLI application (only when explicitly requested by the user):** `weavr resolve --resolutions proposals.json --format=json` (validates every file, hunk ID, and `expected_hash` before writing).
+
+### Boundaries
+
 AI agents may:
-- Propose merge strategies
-- Suggest resolutions
+- Propose merge strategies and hash-guarded resolution manifests
+- Suggest resolutions with confidence scores and rationales
 - Generate explanations
 
 AI agents must not:
 - Apply changes without explicit user confirmation
 - Modify merge results implicitly
-- Bypass validation rules
+- Bypass validation rules or `expected_hash` checks
 
-All AI-assisted features must be opt-in and clearly labeled.
+All AI-assisted features must be opt-in and clearly labeled. Built-in direct LLM API providers (`weavr-ai`, `--features ai-*`) are an optional legacy standalone mode excluded from default and release builds.

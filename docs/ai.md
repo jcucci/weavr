@@ -1,25 +1,131 @@
 # AI Integration
 
-AI-assisted merge resolution is opt-in and never auto-applies. All suggestions require explicit user confirmation.
+AI-assisted merge resolution in weavr is **agent-first**, opt-in, and never auto-applies without explicit user confirmation.
 
-## Feature flags
+The primary workflow is **bring your own coding agent** (Claude Code, Codex, Cursor, Aider, custom scripts, etc.) using `weavr inspect`, `weavr resolve`, and `weavr --proposals`. It works out of the box in the default binary with zero HTTP, TLS, or API-key dependencies.
 
-AI support is compiled in via feature flags:
+Direct LLM API providers (`weavr-ai`) remain available as an **optional legacy standalone mode** for environments without an external coding agent.
+
+## Agent-First Workflow (Primary)
+
+Coding agents already running in your repository can read surrounding modules, types, git history, and run your test suite—producing dramatically higher-quality merges than isolated single-hunk API calls.
+
+### 1. Inspect conflicted files
+
+Dump structured JSON for all conflicted files (auto-discovered via Git or jj) with wider surrounding context and deterministic AST merge previews:
+
+```bash
+weavr inspect --context-lines 8 --include-ast-preview > conflicts.json
+```
+
+Each hunk includes its `id`, a deterministic 16-character hex `content_hash`, `left`, `right`, `base`, surrounding `context`, and (when AST support is enabled) an `ast_preview`.
+
+### 2. Optional deterministic AST pre-pass
+
+Before invoking an agent on semantic conflicts, you can clear unambiguous structural conflicts (such as imports or non-overlapping declarations) while keeping conflict markers for ambiguous hunks:
+
+```bash
+weavr --headless --strategy ast --partial
+```
+
+Then re-run `weavr inspect` so the agent only reasons over the remaining hunks.
+
+### 3. Generate a hash-guarded resolution manifest
+
+Using full repository context, your coding agent produces a versioned multi-file JSON manifest (`version: 1`):
+
+```json
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "src/lib.rs",
+      "resolutions": [
+        {
+          "hunk_id": 0,
+          "expected_hash": "a1b2c3d4e5f60708",
+          "strategy": "manual",
+          "content": "fn merge_both() { /* ... */ }",
+          "confidence": 92,
+          "rationale": "Preserved both error variants and updated the match arm"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `expected_hash` guards against concurrent edits since `weavr inspect` ran.
+- `confidence` (`0..=100`) and `rationale` are optional metadata shown during TUI review and preserved in JSON output.
+- Supported strategies in manifests: `left`, `right`, `both`, `manual` (requires `content`), `ast` (and `ai` only when compiled with `--features ai-*`).
+
+### 4. Review in the TUI or apply atomically
+
+**Interactive TUI review (recommended):**
+
+```bash
+weavr --proposals proposals.json
+# or pipe directly from stdin (Unix controlling terminal)
+cat proposals.json | weavr --proposals -
+```
+
+In proposal review mode:
+- Each hunk shows ghost-text preview with its confidence badge and strategy label.
+- Press `Enter` to accept, `Esc` to dismiss, `?` to inspect the full rationale, or `o`/`t`/`b`/`i`/`e` to override (`i` pre-fills inline editing with the proposal).
+- Run `:accept-all` to accept all remaining valid proposals in the active file.
+- Proposals whose `expected_hash` no longer matches disk are flagged as **STALE** and skipped so they can never be silently applied.
+
+**Atomic non-interactive application (when explicitly authorized):**
+
+```bash
+weavr resolve --resolutions proposals.json --format=json
+# or preview without modifying files:
+weavr resolve --resolutions proposals.json --dry-run --format=json
+```
+
+All files, hunk IDs, and `expected_hash` values are validated in memory before any file is written.
+
+See [CLI reference](cli.md) and [TUI usage](tui.md#proposal-review---proposals) for complete flags and keybindings.
+
+## Philosophy
+
+- **Agent-first & zero-HTTP by default**: The default and release binaries ship with `jj` and `ast-all` and zero network/LLM dependencies.
+- **Opt-in & never auto-apply**: Proposals require explicit review (`--proposals`) or explicit CLI invocation (`weavr resolve`).
+- **Hash-guarded**: `expected_hash` ensures proposals match the exact conflict hunks inspected.
+- **Transparent**: Confidence scores and rationales are surfaced in both the TUI and JSON logs.
+- **Deterministic**: Applying a manifest produces identical, replayable output.
+
+---
+
+## Direct API Providers (`weavr-ai` — Optional Legacy Standalone Mode)
+
+> **Legacy / Opt-in Notice:** Built-in direct API providers (`weavr-ai`) call LLM endpoints directly with isolated single-hunk payloads and limited surrounding context. They are excluded from default builds and release binaries. Prefer the [Agent-First Workflow](#agent-first-workflow-primary) whenever you have an external coding agent available.
+
+### Migrating from built-in `[ai]` providers to external agents
+
+1. Remove the `[ai]` section from `.weavr.toml` / `~/.config/weavr/config.toml` (unknown sections are ignored, so keeping it will not break the default binary, though it will have no effect), and if `[strategies] default = "ai"` is set, change it (for example, to `"ast"` or `"left"`) so `--headless` and `merge-driver` do not fail without the `ai` feature.
+2. Switch to the default `weavr` binary (`cargo install weavr-cli` or a GitHub release binary — no `--features ai-*` required).
+3. Replace `weavr --headless --strategy ai` or in-TUI `s` calls with:
+   - `weavr inspect --context-lines 8 --include-ast-preview` -> have your coding agent produce `proposals.json` -> `weavr --proposals proposals.json` (interactive review) or `weavr resolve --resolutions proposals.json` (scripted apply).
+
+### Feature flags
+
+Direct API provider support is strictly opt-in and must be compiled from source:
 
 | Flag | Provider |
 |------|----------|
 | `ai-claude` | Anthropic Claude |
 | `ai-openai` | OpenAI |
 | `ai-local` | Local models (Ollama) |
-| `ai-all` | All providers |
+| `ai-all` | All direct API providers |
 
 ```bash
 cargo install weavr-cli --features ai-claude
 ```
 
-The base `ai` flag is automatically enabled by any provider flag.
+The base `ai` flag is automatically enabled by any provider flag and adds `weavr-ai`, `reqwest`, and `tokio` to the build.
 
-## Configuration
+### Configuration
 
 Add an `[ai]` section to your config file:
 
@@ -34,7 +140,7 @@ auto_suggest = false
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | — | Enable AI suggestions |
+| `enabled` | bool | — | Enable direct API AI suggestions |
 | `provider` | string | — | `claude`, `openai`, or `local` |
 | `timeout` | string (duration) | `"30s"` | Request timeout as a human-readable duration (e.g. `"30s"`, `"5m"`) |
 | `min_confidence` | int (0–100) | `70` | Minimum confidence threshold as a percentage |
@@ -42,9 +148,9 @@ auto_suggest = false
 
 Provider-specific options are configured in nested tables: `[ai.claude]`, `[ai.openai]`, or `[ai.local]`, depending on the selected provider.
 
-## Provider setup
+### Provider setup
 
-### Claude
+#### Claude
 
 ```toml
 [ai]
@@ -62,7 +168,7 @@ Set the API key in your environment:
 export ANTHROPIC_API_KEY="sk-ant-..."
 ```
 
-### OpenAI
+#### OpenAI
 
 ```toml
 [ai]
@@ -74,7 +180,7 @@ model = "gpt-4o"
 max_tokens = 4096
 ```
 
-### Local (Ollama)
+#### Local (Ollama)
 
 ```toml
 [ai]
@@ -87,7 +193,7 @@ model = "codellama"
 
 No API key required. Ensure Ollama is running with the specified model pulled.
 
-## TUI workflow
+### TUI workflow (direct API mode)
 
 | Key | Action |
 |-----|--------|
@@ -99,20 +205,12 @@ No API key required. Ensure Ollama is running with the specified model pulled.
 
 Suggestions appear in the result pane with a confidence score. You can review, accept, or dismiss them individually.
 
-## Headless workflow
+### Headless workflow (direct API mode)
 
-Use `--strategy ai` in headless mode:
+Use `--strategy ai` in headless mode (requires compiling with `--features ai-*`):
 
 ```bash
 weavr --headless --strategy ai --fallback-strategy left
 ```
 
-When AI declines a suggestion (confidence below threshold) or errors, the `--fallback-strategy` determines what happens. Without a fallback, the CLI defaults to accepting `left` (unless `--fail-on-ambiguous` is set, in which case it exits with the hunk unresolved).
-
-## Philosophy
-
-- **Opt-in**: AI features are disabled unless explicitly enabled in config
-- **Never auto-apply**: Suggestions always require user confirmation (TUI) or explicit `--strategy ai` (headless)
-- **Confidence scoring**: Suggestions include a confidence score; low-confidence results can be filtered via `min_confidence`
-- **Dismissable**: Every suggestion can be dismissed with `Esc`
-- **Transparent**: The AI sees the same conflict context you do — left, right, and base content
+When the provider declines a suggestion (confidence below threshold) or errors, `--fallback-strategy` determines what happens. Without a fallback, the CLI defaults to accepting `left` (unless `--fail-on-ambiguous` is set, in which case it exits with the hunk unresolved).

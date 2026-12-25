@@ -37,7 +37,8 @@ pub enum Strategy {
     Both,
     /// AST-based structural merge
     Ast,
-    /// AI-assisted resolution (requires the `ai` feature)
+    /// Direct API AI resolution (optional/legacy; requires `--features ai-*`;
+    /// prefer external coding agents with `inspect` / `resolve` / `--proposals`)
     Ai,
 }
 
@@ -63,9 +64,9 @@ pub enum Command {
     MergeDriver(MergeDriverArgs),
     /// Initialize weavr in the current repository
     Init(InitArgs),
-    /// Dump structured conflict data (JSON)
+    /// Dump structured conflict data as JSON (for coding agents and scripts)
     Inspect(InspectArgs),
-    /// Apply per-hunk resolutions from a JSON map
+    /// Apply per-hunk resolutions from a JSON manifest (for coding agents and scripts)
     Resolve(ResolveArgs),
 }
 
@@ -275,7 +276,7 @@ pub struct Cli {
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
 
-    /// Load external merge proposals from a JSON manifest (or `-` for stdin) for TUI review
+    /// Load external merge proposals (e.g. from a coding agent) from a JSON manifest (or `-` for stdin) for TUI review
     #[arg(
         long,
         value_name = "PATH",
