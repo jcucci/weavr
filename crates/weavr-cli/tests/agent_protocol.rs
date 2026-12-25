@@ -2,6 +2,7 @@
 //! multi-file, hash-guarded agent protocol.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::Command as StdCommand;
 
 use assert_cmd::Command;
@@ -146,9 +147,12 @@ fn inspect_auto_discovers_conflicted_files_in_git_repo() {
     let files = json["files"].as_array().unwrap();
     assert_eq!(files.len(), 2);
 
-    let paths: Vec<&str> = files.iter().map(|f| f["file"].as_str().unwrap()).collect();
-    assert!(paths.contains(&"src/a.rs"), "paths: {paths:?}");
-    assert!(paths.contains(&"src/b.ts"), "paths: {paths:?}");
+    let paths: Vec<&Path> = files
+        .iter()
+        .map(|f| Path::new(f["file"].as_str().unwrap()))
+        .collect();
+    assert!(paths.contains(&Path::new("src/a.rs")), "paths: {paths:?}");
+    assert!(paths.contains(&Path::new("src/b.ts")), "paths: {paths:?}");
 
     for file in files {
         assert_eq!(file["format"], "git");
