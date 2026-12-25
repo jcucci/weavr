@@ -49,10 +49,45 @@ AST suggestions appear in the result pane. Review the merged result before accep
 ## Headless workflow
 
 ```bash
+# Resolve structural conflicts; fall back to left for ambiguous hunks (default)
 weavr --headless --strategy ast
+
+# Fall back to a specific text strategy for ambiguous hunks or unsupported languages
+weavr --headless --strategy ast --fallback-strategy right
+
+# Abort without writing (exit 1) if any hunk cannot be resolved structurally
+weavr --headless --strategy ast --fail-on-ambiguous
+
+# Pre-pass: apply deterministic AST merges and preserve conflict markers for ambiguous hunks
+# Exits 0 if all hunks resolved, or 1 if unresolved hunks remain
+weavr --headless --strategy ast --partial
 ```
 
-In headless mode, AST merge is attempted for each hunk. Hunks that can't be structurally merged are automatically resolved by accepting the `left` side.
+`--headless --strategy ast --partial` is ideal as a zero-token pre-pass for human or AI-agent workflows: trivial import and disjoint declaration conflicts are resolved deterministically while genuinely ambiguous hunks remain marked for review. With `--format=json`, each file entry reports `hunks_resolved`, `unresolved_hunks`, and per-hunk `strategy` (`"ast_merged"` or `"unresolved"`).
+
+## Merge driver workflow
+
+```bash
+weavr merge-driver --strategy ast %O %A %B %L %P
+```
+
+`weavr merge-driver --strategy ast` uses `%P` to detect the file's language:
+- When every conflict hunk resolves structurally, it writes the merged file and exits `0`.
+- When some hunks cannot be merged structurally and `--fallback-strategy` is omitted, it writes the partially merged file with conflict markers preserved for the ambiguous hunks and exits `1`, so Git/jj marks the file conflicted with only the remaining conflicts.
+- When `--fallback-strategy` (`left`, `right`, or `both`) is provided, ambiguous hunks use that fallback and the driver exits `0`.
+
+## Scripted `resolve` workflow
+
+`weavr resolve` accepts `"strategy": "ast"` in per-hunk JSON maps:
+
+```json
+{
+  "resolutions": [
+    { "hunk_id": 0, "strategy": "ast" },
+    { "hunk_id": 1, "strategy": "manual", "content": "fn greet() { ... }" }
+  ]
+}
+```
 
 ## Supported merge operations
 

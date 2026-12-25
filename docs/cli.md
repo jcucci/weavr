@@ -38,8 +38,9 @@ These flags require `--headless`:
 | `--strategy` | `left\|right\|both\|ast\|ai` | — | Resolution strategy |
 | `--dedupe` | flag | `false` | Deduplicate for accept-both |
 | `--dry-run` | flag | `false` | Print result without writing |
-| `--fallback-strategy` | `left\|right\|both` | — | Fallback when AI declines/errors |
-| `--fail-on-ambiguous` | flag | `false` | Exit 1 if any hunk can't be auto-resolved |
+| `--fallback-strategy` | `left\|right\|both` | — | Fallback when AST or AI cannot resolve a hunk |
+| `--fail-on-ambiguous` | flag | `false` | Exit 1 without writing if any hunk can't be auto-resolved |
+| `--partial` | flag | `false` | Apply resolved hunks and preserve conflict markers for unresolved hunks (exits 1 if any remain; conflicts with `--fail-on-ambiguous` and `--fallback-strategy`) |
 
 ### Check mode flags
 
@@ -92,9 +93,11 @@ weavr merge-driver [OPTIONS] <BASE> <OURS> <THEIRS> [MARKER_SIZE] [PATH]
 |------|-------------|
 | `--strategy` | Resolution strategy (overrides config) |
 | `--output` | Write result to separate file instead of overwriting ours |
-| `--fallback-strategy` | Fallback when AI declines/errors |
+| `--fallback-strategy` | Fallback when AST or AI cannot resolve a hunk (for AST, omitting preserves conflict markers and exits `1`; for AI, defaults to `left`) |
 | `--format` | Output format (JSON written to stderr) |
 | `--log-file` | Path to append JSON log output (requires `--format=json`) |
+
+When `--strategy=ast` is used, `weavr merge-driver` detects the language from `%P` (`PATH`). If all hunks resolve structurally, it writes the merged output and exits `0`. If some hunks remain ambiguous and `--fallback-strategy` is not set, it writes the partially resolved output with conflict markers preserved for the remaining hunks and exits `1` so Git/jj marks the file conflicted with only the ambiguous hunks left.
 
 ### `weavr inspect`
 
@@ -124,14 +127,19 @@ weavr resolve <FILE...> --resolutions <PATH>
 | `--vcs` | VCS backend |
 | `--format` | Output format |
 
+**Supported resolution strategies in JSON:** `left`, `right`, `both`, `manual` (requires `"content"`), `ast`, and `ai`.
+
 **Scripted workflow example:**
 
 ```bash
-# 1. Inspect conflicts and get hunk IDs
+# 1. Run an AST pre-pass to resolve structural conflicts and leave ambiguous ones marked
+weavr --headless --strategy=ast --partial src/lib.rs
+
+# 2. Inspect remaining conflicts and get hunk IDs
 weavr inspect src/lib.rs > conflicts.json
 
-# 2. Build a resolution map (manually or programmatically)
-# 3. Apply resolutions
+# 3. Build a resolution map (manually or programmatically, e.g. using "ast", "left", "manual")
+# 4. Apply resolutions
 weavr resolve src/lib.rs --resolutions decisions.json
 ```
 

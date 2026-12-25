@@ -5,6 +5,41 @@ use std::path::{Path, PathBuf};
 use crate::cli::{FallbackStrategy, Strategy};
 use crate::error::CliError;
 
+/// How headless and merge-driver modes handle hunks that a non-total
+/// strategy (AST or AI) cannot resolve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmbiguityPolicy {
+    /// Default fallback (`left`) when no explicit policy was specified.
+    /// Used for ambiguous/declined hunks; AI transport errors still propagate.
+    DefaultLeft,
+    /// Explicit `--fallback-strategy` (`left`, `right`, or `both`).
+    /// Also recovers from AI errors.
+    Fallback(FallbackStrategy),
+    /// Leave unresolved hunks with their original conflict markers (`apply_partial`)
+    /// and signal unresolved conflicts via exit code 1.
+    PreserveMarkers,
+    /// Abort without writing output and return `CliError::AmbiguousHunks`.
+    Fail,
+}
+
+/// Outcome of attempting AST resolution for a single hunk.
+pub(crate) enum AstAttempt {
+    /// AST merger produced a structural resolution.
+    #[cfg_attr(not(feature = "ast"), allow(dead_code))]
+    Resolved(weavr_core::Resolution),
+    /// AST could not resolve this hunk (unsupported language, ambiguous structure,
+    /// low confidence, disabled, parse error, or feature not compiled).
+    Unresolved(String),
+}
+
+/// Decision for a single hunk during headless or merge-driver resolution.
+pub(crate) enum HunkDecision {
+    /// Hunk was resolved (either directly or via fallback).
+    Resolved(weavr_core::Resolution),
+    /// Hunk was intentionally left unresolved (for partial preservation or failure reporting).
+    LeaveUnresolved,
+}
+
 /// Metadata for a single hunk resolution, regardless of strategy.
 pub struct HunkMeta {
     pub hunk_id: u32,
@@ -19,21 +54,41 @@ pub struct HunkMeta {
 pub struct HeadlessResult {
     /// Path to the processed file.
     pub path: PathBuf,
+    /// Total number of conflict hunks in the file.
+    pub total_hunks: usize,
     /// Number of hunks that were resolved.
     pub hunks_resolved: usize,
-    /// The merged output content.
+    /// IDs of hunks left unresolved (non-empty only in partial mode).
+    pub unresolved_hunks: Vec<u32>,
+    /// The merged (or partially merged) output content.
     pub output: String,
     /// Per-hunk resolution metadata.
     pub hunk_metadata: Vec<HunkMeta>,
 }
 
+impl HeadlessResult {
+    /// Returns `true` if any hunks remain unresolved with preserved conflict markers.
+    #[must_use]
+    pub fn is_partial(&self) -> bool {
+        !self.unresolved_hunks.is_empty()
+    }
+}
+
+#[cfg(feature = "ast")]
+enum AstHandleInner<'a> {
+    Enabled(&'a weavr_ast::AstStrategy),
+    Disabled,
+    None,
+}
+
 /// Optional AST strategy handle for headless mode.
 ///
-/// When the `ast` feature is enabled, this wraps an `Option<&AstStrategy>`.
-/// When disabled, it's a zero-size type that always returns `None`.
+/// When the `ast` feature is enabled, this wraps an `AstStrategy`, an explicit
+/// disabled state (`[ast] enabled = false`), or `None`.
+/// When disabled at compile time, it's a zero-size type that always reports AST unavailable.
 pub struct AstHandle<'a> {
     #[cfg(feature = "ast")]
-    inner: Option<&'a weavr_ast::AstStrategy>,
+    inner: AstHandleInner<'a>,
     #[cfg(not(feature = "ast"))]
     _phantom: std::marker::PhantomData<&'a ()>,
 }
@@ -45,9 +100,37 @@ impl AstHandle<'_> {
     pub fn none() -> Self {
         Self {
             #[cfg(feature = "ast")]
-            inner: None,
+            inner: AstHandleInner::None,
             #[cfg(not(feature = "ast"))]
             _phantom: std::marker::PhantomData,
+        }
+    }
+
+    /// Attempts AST resolution for a single hunk using `path` for language detection.
+    #[cfg_attr(not(feature = "ast"), allow(clippy::unused_self))]
+    pub(crate) fn try_resolve(&self, hunk: &weavr_core::ConflictHunk, path: &Path) -> AstAttempt {
+        #[cfg(feature = "ast")]
+        {
+            match self.inner {
+                AstHandleInner::Enabled(strategy) => {
+                    let language = weavr_core::detect_language(path);
+                    match strategy.try_resolve(hunk, path, language) {
+                        Ok(Some(resolution)) => AstAttempt::Resolved(resolution),
+                        Ok(None) => AstAttempt::Unresolved(format!(
+                            "AST could not structurally merge hunk ({})",
+                            language.display_name()
+                        )),
+                        Err(e) => AstAttempt::Unresolved(format!("AST error: {e}")),
+                    }
+                }
+                AstHandleInner::Disabled => AstAttempt::Unresolved("AST disabled in config".into()),
+                AstHandleInner::None => AstAttempt::Unresolved("AST unavailable".into()),
+            }
+        }
+        #[cfg(not(feature = "ast"))]
+        {
+            let _ = (hunk, path);
+            AstAttempt::Unresolved("AST feature not enabled".into())
         }
     }
 }
@@ -55,11 +138,19 @@ impl AstHandle<'_> {
 #[cfg(feature = "ast")]
 #[allow(clippy::elidable_lifetime_names)]
 impl<'a> AstHandle<'a> {
-    /// Creates a handle wrapping an AST strategy.
+    /// Creates a handle wrapping an enabled AST strategy.
     #[must_use]
     pub fn some(strategy: &'a weavr_ast::AstStrategy) -> Self {
         Self {
-            inner: Some(strategy),
+            inner: AstHandleInner::Enabled(strategy),
+        }
+    }
+
+    /// Creates a handle indicating AST is explicitly disabled in config.
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self {
+            inner: AstHandleInner::Disabled,
         }
     }
 }
@@ -128,19 +219,21 @@ pub fn process_file(
     dedupe: bool,
     ast: &AstHandle<'_>,
     ai: &AiHandle<'_>,
-    fallback_strategy: Option<FallbackStrategy>,
-    fail_on_ambiguous: bool,
+    ambiguity: AmbiguityPolicy,
 ) -> Result<HeadlessResult, CliError> {
     let content = std::fs::read_to_string(path)?;
     let mut session = weavr_core::MergeSession::from_conflicted(&content, path.to_path_buf())?;
 
     let hunks: Vec<_> = session.hunks().to_vec();
+    let total_hunks = hunks.len();
 
     // Handle files without conflicts (already clean)
     if hunks.is_empty() {
         return Ok(HeadlessResult {
             path: path.to_path_buf(),
+            total_hunks: 0,
             hunks_resolved: 0,
+            unresolved_hunks: Vec::new(),
             output: content,
             hunk_metadata: Vec::new(),
         });
@@ -149,7 +242,7 @@ pub fn process_file(
     let mut hunk_metadata = Vec::new();
 
     for hunk in &hunks {
-        let resolution = match strategy {
+        let decision = match strategy {
             Strategy::Left => {
                 hunk_metadata.push(HunkMeta {
                     hunk_id: hunk.id.0,
@@ -159,7 +252,7 @@ pub fn process_file(
                     explanation: None,
                     note: None,
                 });
-                weavr_core::Resolution::accept_left(hunk)
+                HunkDecision::Resolved(weavr_core::Resolution::accept_left(hunk))
             }
             Strategy::Right => {
                 hunk_metadata.push(HunkMeta {
@@ -170,7 +263,7 @@ pub fn process_file(
                     explanation: None,
                     note: None,
                 });
-                weavr_core::Resolution::accept_right(hunk)
+                HunkDecision::Resolved(weavr_core::Resolution::accept_right(hunk))
             }
             Strategy::Both => {
                 hunk_metadata.push(HunkMeta {
@@ -186,24 +279,33 @@ pub fn process_file(
                     deduplicate: dedupe,
                     trim_whitespace: false,
                 };
-                weavr_core::Resolution::accept_both(hunk, &options)
+                HunkDecision::Resolved(weavr_core::Resolution::accept_both(hunk, &options))
             }
             Strategy::Ast => {
-                let (resolution, meta) = try_ast_resolve(path, hunk, ast);
-                hunk_metadata.push(meta);
-                resolution
+                try_ast_resolve(path, hunk, ast, ambiguity, dedupe, &mut hunk_metadata)
             }
-            Strategy::Ai => try_ai_resolve(
-                hunk,
-                ai,
-                fallback_strategy,
-                dedupe,
-                fail_on_ambiguous,
-                &mut hunk_metadata,
-            )?,
+            Strategy::Ai => try_ai_resolve(hunk, ai, ambiguity, dedupe, &mut hunk_metadata)?,
         };
 
-        session.set_resolution(hunk.id, resolution)?;
+        if let HunkDecision::Resolved(resolution) = decision {
+            session.set_resolution(hunk.id, resolution)?;
+        }
+    }
+
+    if !session.is_fully_resolved() {
+        let unresolved: Vec<u32> = session.unresolved_hunks().iter().map(|id| id.0).collect();
+        if ambiguity == AmbiguityPolicy::Fail {
+            return Err(CliError::AmbiguousHunks(unresolved.len()));
+        }
+        let partial = session.apply_partial()?;
+        return Ok(HeadlessResult {
+            path: path.to_path_buf(),
+            total_hunks,
+            hunks_resolved: partial.summary.resolved_hunks,
+            unresolved_hunks: unresolved,
+            output: partial.content,
+            hunk_metadata,
+        });
     }
 
     session.apply()?;
@@ -212,22 +314,120 @@ pub fn process_file(
 
     Ok(HeadlessResult {
         path: path.to_path_buf(),
+        total_hunks,
         hunks_resolved: result.summary.resolved_hunks,
+        unresolved_hunks: Vec::new(),
         output: result.content,
         hunk_metadata,
     })
 }
 
-/// Attempts AI resolution with fallback support.
+/// Builds a resolution and metadata for a concrete [`FallbackStrategy`].
+pub(crate) fn resolve_with_fallback(
+    hunk: &weavr_core::ConflictHunk,
+    fallback: FallbackStrategy,
+    dedupe: bool,
+    note: String,
+) -> (weavr_core::Resolution, HunkMeta) {
+    let (resolution, strategy_name) = match fallback {
+        FallbackStrategy::Left => (weavr_core::Resolution::accept_left(hunk), "left"),
+        FallbackStrategy::Right => (weavr_core::Resolution::accept_right(hunk), "right"),
+        FallbackStrategy::Both => {
+            let options = weavr_core::AcceptBothOptions {
+                order: weavr_core::BothOrder::LeftThenRight,
+                deduplicate: dedupe,
+                trim_whitespace: false,
+            };
+            (weavr_core::Resolution::accept_both(hunk, &options), "both")
+        }
+    };
+    let meta = HunkMeta {
+        hunk_id: hunk.id.0,
+        strategy: strategy_name.into(),
+        provider: None,
+        confidence: None,
+        explanation: None,
+        note: Some(note),
+    };
+    (resolution, meta)
+}
+
+/// Applies the configured [`AmbiguityPolicy`] when a primary strategy cannot resolve a hunk.
+fn apply_ambiguity_policy(
+    hunk: &weavr_core::ConflictHunk,
+    ambiguity: AmbiguityPolicy,
+    dedupe: bool,
+    metadata: &mut Vec<HunkMeta>,
+    reason: &str,
+) -> HunkDecision {
+    match ambiguity {
+        AmbiguityPolicy::Fallback(fallback) => {
+            let (resolution, meta) =
+                resolve_with_fallback(hunk, fallback, dedupe, format!("{reason}, used fallback"));
+            metadata.push(meta);
+            HunkDecision::Resolved(resolution)
+        }
+        AmbiguityPolicy::DefaultLeft => {
+            let (resolution, meta) = resolve_with_fallback(
+                hunk,
+                FallbackStrategy::Left,
+                dedupe,
+                format!("{reason}, used fallback"),
+            );
+            metadata.push(meta);
+            HunkDecision::Resolved(resolution)
+        }
+        AmbiguityPolicy::PreserveMarkers => {
+            metadata.push(HunkMeta {
+                hunk_id: hunk.id.0,
+                strategy: "unresolved".into(),
+                provider: None,
+                confidence: None,
+                explanation: None,
+                note: Some(format!("{reason}, preserved markers")),
+            });
+            HunkDecision::LeaveUnresolved
+        }
+        AmbiguityPolicy::Fail => HunkDecision::LeaveUnresolved,
+    }
+}
+
+/// Attempts AST resolution, applying the configured [`AmbiguityPolicy`] when AST cannot resolve.
+pub(crate) fn try_ast_resolve(
+    path: &Path,
+    hunk: &weavr_core::ConflictHunk,
+    ast: &AstHandle<'_>,
+    ambiguity: AmbiguityPolicy,
+    dedupe: bool,
+    metadata: &mut Vec<HunkMeta>,
+) -> HunkDecision {
+    match ast.try_resolve(hunk, path) {
+        AstAttempt::Resolved(resolution) => {
+            metadata.push(HunkMeta {
+                hunk_id: hunk.id.0,
+                strategy: "ast_merged".into(),
+                provider: None,
+                confidence: resolution.metadata.confidence,
+                explanation: resolution.metadata.notes.clone(),
+                note: None,
+            });
+            HunkDecision::Resolved(resolution)
+        }
+        AstAttempt::Unresolved(reason) => {
+            apply_ambiguity_policy(hunk, ambiguity, dedupe, metadata, &reason)
+        }
+    }
+}
+
+/// Attempts AI resolution with ambiguity policy support.
 #[cfg(feature = "ai")]
 pub(crate) fn try_ai_resolve(
     hunk: &weavr_core::ConflictHunk,
     ai: &AiHandle<'_>,
-    fallback_strategy: Option<FallbackStrategy>,
+    ambiguity: AmbiguityPolicy,
     dedupe: bool,
-    fail_on_ambiguous: bool,
     metadata: &mut Vec<HunkMeta>,
-) -> Result<weavr_core::Resolution, CliError> {
+) -> Result<HunkDecision, CliError> {
     let provider_name = ai.provider_name().to_string();
 
     match ai.suggest_blocking(hunk) {
@@ -240,86 +440,37 @@ pub(crate) fn try_ai_resolve(
                 explanation: resolution.metadata.notes.clone(),
                 note: None,
             });
-            Ok(resolution)
+            Ok(HunkDecision::Resolved(resolution))
         }
         Ok(None) => {
-            // AI declined (below confidence threshold)
-            apply_fallback(
+            // AI declined (below confidence threshold).
+            // Short-circuit immediately under `Fail` so we don't make unnecessary
+            // API calls for remaining hunks in the file.
+            if ambiguity == AmbiguityPolicy::Fail {
+                return Err(CliError::AmbiguousHunks(1));
+            }
+            Ok(apply_ambiguity_policy(
                 hunk,
-                fallback_strategy,
+                ambiguity,
                 dedupe,
-                fail_on_ambiguous,
                 metadata,
-                "AI declined (below confidence threshold), used fallback",
-            )
+                "AI declined (below confidence threshold)",
+            ))
         }
         Err(e) => {
-            // AI errored — try fallback or propagate
-            if let Some(_fallback) = fallback_strategy {
+            // AI errored — recover only when an explicit fallback strategy is set
+            if let AmbiguityPolicy::Fallback(fallback) = ambiguity {
                 eprintln!("weavr: AI error for hunk {}, falling back: {e}", hunk.id.0);
-                apply_fallback(
+                let (resolution, meta) = resolve_with_fallback(
                     hunk,
-                    fallback_strategy,
+                    fallback,
                     dedupe,
-                    fail_on_ambiguous,
-                    metadata,
-                    &format!("AI error: {e}, used fallback"),
-                )
+                    format!("AI error: {e}, used fallback"),
+                );
+                metadata.push(meta);
+                Ok(HunkDecision::Resolved(resolution))
             } else {
                 Err(CliError::Ai(e))
-            }
-        }
-    }
-}
-
-/// Applies the fallback strategy for a hunk the AI could not resolve.
-#[cfg(feature = "ai")]
-fn apply_fallback(
-    hunk: &weavr_core::ConflictHunk,
-    fallback_strategy: Option<FallbackStrategy>,
-    dedupe: bool,
-    fail_on_ambiguous: bool,
-    metadata: &mut Vec<HunkMeta>,
-    reason: &str,
-) -> Result<weavr_core::Resolution, CliError> {
-    match fallback_strategy {
-        Some(fallback) => {
-            let (resolution, fallback_name) = match fallback {
-                FallbackStrategy::Left => (weavr_core::Resolution::accept_left(hunk), "left"),
-                FallbackStrategy::Right => (weavr_core::Resolution::accept_right(hunk), "right"),
-                FallbackStrategy::Both => {
-                    let options = weavr_core::AcceptBothOptions {
-                        order: weavr_core::BothOrder::LeftThenRight,
-                        deduplicate: dedupe,
-                        trim_whitespace: false,
-                    };
-                    (weavr_core::Resolution::accept_both(hunk, &options), "both")
-                }
-            };
-            metadata.push(HunkMeta {
-                hunk_id: hunk.id.0,
-                strategy: fallback_name.into(),
-                provider: None,
-                confidence: None,
-                explanation: None,
-                note: Some(reason.into()),
-            });
-            Ok(resolution)
-        }
-        None => {
-            if fail_on_ambiguous {
-                Err(CliError::AmbiguousHunks(1))
-            } else {
-                // Default fallback: accept left
-                metadata.push(HunkMeta {
-                    hunk_id: hunk.id.0,
-                    strategy: "left".into(),
-                    provider: None,
-                    confidence: None,
-                    explanation: None,
-                    note: Some(reason.into()),
-                });
-                Ok(weavr_core::Resolution::accept_left(hunk))
             }
         }
     }
@@ -330,65 +481,13 @@ fn apply_fallback(
 pub(crate) fn try_ai_resolve(
     _hunk: &weavr_core::ConflictHunk,
     _ai: &AiHandle<'_>,
-    _fallback_strategy: Option<FallbackStrategy>,
+    _ambiguity: AmbiguityPolicy,
     _dedupe: bool,
-    _fail_on_ambiguous: bool,
     _metadata: &mut Vec<HunkMeta>,
-) -> Result<weavr_core::Resolution, CliError> {
+) -> Result<HunkDecision, CliError> {
     Err(CliError::InvalidArgs(
         "--strategy=ai requires the 'ai' feature (compile with --features ai-claude, ai-openai, or ai-local)".into(),
     ))
-}
-
-/// Attempts AST resolution, falling back to accept-left.
-#[cfg(feature = "ast")]
-fn try_ast_resolve(
-    path: &Path,
-    hunk: &weavr_core::ConflictHunk,
-    ast: &AstHandle<'_>,
-) -> (weavr_core::Resolution, HunkMeta) {
-    if let Some(strategy) = ast.inner {
-        let language = weavr_core::detect_language(path);
-        if let Ok(Some(resolution)) = strategy.try_resolve(hunk, path, language) {
-            let meta = HunkMeta {
-                hunk_id: hunk.id.0,
-                strategy: "ast_merged".into(),
-                provider: None,
-                confidence: resolution.metadata.confidence,
-                explanation: resolution.metadata.notes.clone(),
-                note: None,
-            };
-            return (resolution, meta);
-        }
-    }
-    // Fallback: accept left
-    let meta = HunkMeta {
-        hunk_id: hunk.id.0,
-        strategy: "left".into(),
-        provider: None,
-        confidence: None,
-        explanation: None,
-        note: Some("AST unavailable, used fallback".into()),
-    };
-    (weavr_core::Resolution::accept_left(hunk), meta)
-}
-
-/// Stub when `ast` feature is disabled — always falls back to accept-left.
-#[cfg(not(feature = "ast"))]
-fn try_ast_resolve(
-    _path: &Path,
-    hunk: &weavr_core::ConflictHunk,
-    _ast: &AstHandle<'_>,
-) -> (weavr_core::Resolution, HunkMeta) {
-    let meta = HunkMeta {
-        hunk_id: hunk.id.0,
-        strategy: "left".into(),
-        provider: None,
-        confidence: None,
-        explanation: None,
-        note: Some("AST unavailable, used fallback".into()),
-    };
-    (weavr_core::Resolution::accept_left(hunk), meta)
 }
 
 impl From<&HunkMeta> for crate::output::JsonHunkResult {
@@ -411,11 +510,173 @@ pub fn write_or_print(result: &HeadlessResult, dry_run: bool) -> Result<(), CliE
         print!("{}", result.output);
     } else {
         std::fs::write(&result.path, &result.output)?;
-        println!(
-            "{}: {} hunks resolved",
-            result.path.display(),
-            result.hunks_resolved
-        );
+        if result.is_partial() {
+            println!(
+                "{}: partially resolved ({}/{} hunks)",
+                result.path.display(),
+                result.hunks_resolved,
+                result.total_hunks
+            );
+        } else {
+            println!(
+                "{}: {} hunks resolved",
+                result.path.display(),
+                result.hunks_resolved
+            );
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UNSUPPORTED_CONFLICT: &str = "\
+before
+<<<<<<< HEAD
+left line
+=======
+right line
+>>>>>>> branch
+after
+";
+
+    #[test]
+    fn headless_ast_respects_fallback_strategy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, UNSUPPORTED_CONFLICT).unwrap();
+
+        let result = process_file(
+            &path,
+            Strategy::Ast,
+            false,
+            &AstHandle::none(),
+            &AiHandle::none(),
+            AmbiguityPolicy::Fallback(FallbackStrategy::Right),
+        )
+        .unwrap();
+
+        assert!(!result.is_partial());
+        assert_eq!(result.hunks_resolved, 1);
+        assert!(result.output.contains("right line"));
+        assert!(!result.output.contains("left line"));
+        assert_eq!(result.hunk_metadata[0].strategy, "right");
+        assert!(result.hunk_metadata[0].note.is_some());
+    }
+
+    #[test]
+    fn headless_ast_respects_fail_on_ambiguous() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, UNSUPPORTED_CONFLICT).unwrap();
+
+        let err = process_file(
+            &path,
+            Strategy::Ast,
+            false,
+            &AstHandle::none(),
+            &AiHandle::none(),
+            AmbiguityPolicy::Fail,
+        )
+        .err()
+        .expect("should fail on ambiguous hunk");
+
+        assert!(matches!(err, CliError::AmbiguousHunks(1)));
+    }
+
+    #[test]
+    fn headless_ast_partial_preserves_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, UNSUPPORTED_CONFLICT).unwrap();
+
+        let result = process_file(
+            &path,
+            Strategy::Ast,
+            false,
+            &AstHandle::none(),
+            &AiHandle::none(),
+            AmbiguityPolicy::PreserveMarkers,
+        )
+        .unwrap();
+
+        assert!(result.is_partial());
+        assert_eq!(result.total_hunks, 1);
+        assert_eq!(result.hunks_resolved, 0);
+        assert_eq!(result.unresolved_hunks, vec![0]);
+        assert!(result.output.contains("<<<<<<< HEAD"));
+        assert_eq!(result.hunk_metadata[0].strategy, "unresolved");
+    }
+
+    #[cfg(feature = "ast-rust")]
+    #[test]
+    fn headless_ast_partial_mixed_rust_hunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lib.rs");
+        let content = "\
+<<<<<<< HEAD
+use std::collections::HashMap;
+use std::io;
+=======
+use std::collections::HashMap;
+use std::path::PathBuf;
+>>>>>>> branch
+
+<<<<<<< HEAD
+fn foo() -> i32 { 1 }
+=======
+fn foo() -> i32 { 2 }
+>>>>>>> branch
+";
+        std::fs::write(&path, content).unwrap();
+
+        let ast_strategy = crate::tui::build_ast_strategy(&weavr_ast::AstConfig::default());
+        let ast_handle = AstHandle::some(&ast_strategy);
+
+        let result = process_file(
+            &path,
+            Strategy::Ast,
+            false,
+            &ast_handle,
+            &AiHandle::none(),
+            AmbiguityPolicy::PreserveMarkers,
+        )
+        .unwrap();
+
+        assert!(result.is_partial());
+        assert_eq!(result.total_hunks, 2);
+        assert_eq!(result.hunks_resolved, 1);
+        assert_eq!(result.unresolved_hunks, vec![1]);
+        assert_eq!(result.hunk_metadata[0].strategy, "ast_merged");
+        assert_eq!(result.hunk_metadata[1].strategy, "unresolved");
+        assert!(result.output.contains("std::io"));
+        assert!(result.output.contains("std::path::PathBuf"));
+        assert!(result.output.contains("<<<<<<< HEAD"));
+    }
+
+    #[cfg(feature = "ast")]
+    #[test]
+    fn headless_ast_disabled_in_config_reports_disabled_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lib.rs");
+        std::fs::write(&path, UNSUPPORTED_CONFLICT).unwrap();
+
+        let result = process_file(
+            &path,
+            Strategy::Ast,
+            false,
+            &AstHandle::disabled(),
+            &AiHandle::none(),
+            AmbiguityPolicy::PreserveMarkers,
+        )
+        .unwrap();
+
+        assert!(result.is_partial());
+        assert_eq!(
+            result.hunk_metadata[0].note.as_deref(),
+            Some("AST disabled in config, preserved markers")
+        );
+    }
 }
