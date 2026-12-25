@@ -47,6 +47,7 @@ pub struct HunkMeta {
     pub provider: Option<String>,
     pub confidence: Option<u8>,
     pub explanation: Option<String>,
+    pub rationale: Option<String>,
     pub note: Option<String>,
 }
 
@@ -250,6 +251,7 @@ pub fn process_file(
                     provider: None,
                     confidence: None,
                     explanation: None,
+                    rationale: None,
                     note: None,
                 });
                 HunkDecision::Resolved(weavr_core::Resolution::accept_left(hunk))
@@ -261,6 +263,7 @@ pub fn process_file(
                     provider: None,
                     confidence: None,
                     explanation: None,
+                    rationale: None,
                     note: None,
                 });
                 HunkDecision::Resolved(weavr_core::Resolution::accept_right(hunk))
@@ -272,6 +275,7 @@ pub fn process_file(
                     provider: None,
                     confidence: None,
                     explanation: None,
+                    rationale: None,
                     note: None,
                 });
                 let options = weavr_core::AcceptBothOptions {
@@ -347,6 +351,7 @@ pub(crate) fn resolve_with_fallback(
         provider: None,
         confidence: None,
         explanation: None,
+        rationale: None,
         note: Some(note),
     };
     (resolution, meta)
@@ -384,6 +389,7 @@ fn apply_ambiguity_policy(
                 provider: None,
                 confidence: None,
                 explanation: None,
+                rationale: None,
                 note: Some(format!("{reason}, preserved markers")),
             });
             HunkDecision::LeaveUnresolved
@@ -409,6 +415,7 @@ pub(crate) fn try_ast_resolve(
                 provider: None,
                 confidence: resolution.metadata.confidence,
                 explanation: resolution.metadata.notes.clone(),
+                rationale: None,
                 note: None,
             });
             HunkDecision::Resolved(resolution)
@@ -438,6 +445,7 @@ pub(crate) fn try_ai_resolve(
                 provider: Some(provider_name),
                 confidence: resolution.metadata.confidence,
                 explanation: resolution.metadata.notes.clone(),
+                rationale: None,
                 note: None,
             });
             Ok(HunkDecision::Resolved(resolution))
@@ -498,6 +506,7 @@ impl From<&HunkMeta> for crate::output::JsonHunkResult {
             provider: m.provider.clone(),
             confidence: m.confidence,
             explanation: m.explanation.clone(),
+            rationale: m.rationale.clone(),
             note: m.note.clone(),
         }
     }

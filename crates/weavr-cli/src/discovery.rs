@@ -70,10 +70,10 @@ pub fn discover_conflicted_files(backend: &dyn VcsBackend) -> Result<Vec<PathBuf
     Ok(with_markers)
 }
 
-/// Checks if a file contains conflict markers.
+/// Checks if a file contains conflict markers (Git, jj snapshot, or jj diff).
 pub fn has_conflict_markers(path: &Path) -> Result<bool, CliError> {
     let content = std::fs::read_to_string(path)?;
-    Ok(content.contains("<<<<<<<") && content.contains("=======") && content.contains(">>>>>>>"))
+    Ok(weavr_core::detect_format(&content).is_some())
 }
 
 /// Filters provided paths to only those with conflicts, or discovers all via `backend`.

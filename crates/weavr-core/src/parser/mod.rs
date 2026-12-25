@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{ConflictFormat, ConflictHunk, ParseError};
 
 /// Default number of context lines before and after a conflict.
-const DEFAULT_CONTEXT_LINES: usize = 3;
+pub const DEFAULT_CONTEXT_LINES: usize = 3;
 
 /// A segment of a file - either clean text or a conflict.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,44 +73,51 @@ pub struct ParsedConflict {
 /// assert_eq!(parsed.hunks.len(), 1);
 /// ```
 pub fn parse_conflict_markers(content: &str) -> Result<ParsedConflict, ParseError> {
+    parse_conflict_markers_with_context(content, DEFAULT_CONTEXT_LINES)
+}
+
+/// Parses conflict markers from file content with a configurable number of context lines.
+///
+/// Behaves identically to [`parse_conflict_markers`], except each hunk captures up to
+/// `context_lines` lines before and after the conflict markers instead of
+/// [`DEFAULT_CONTEXT_LINES`].
+///
+/// # Errors
+///
+/// Returns `ParseError::InvalidMarkers` or `ParseError::MalformedContent` under
+/// the same conditions as [`parse_conflict_markers`].
+pub fn parse_conflict_markers_with_context(
+    content: &str,
+    context_lines: usize,
+) -> Result<ParsedConflict, ParseError> {
     match crate::detect_format(content) {
-        Some(ConflictFormat::JjSnapshot) => jj_snapshot::parse_jj_snapshot_markers(content),
-        Some(ConflictFormat::JjDiff) => jj_diff::parse_jj_diff_markers(content),
-        Some(ConflictFormat::Git) | None => git::parse_git_markers(content),
+        Some(ConflictFormat::JjSnapshot) => {
+            jj_snapshot::parse_jj_snapshot_markers(content, context_lines)
+        }
+        Some(ConflictFormat::JjDiff) => jj_diff::parse_jj_diff_markers(content, context_lines),
+        Some(ConflictFormat::Git) | None => git::parse_git_markers(content, context_lines),
     }
 }
 
-/// Fills in the 'after' context for all hunks by scanning forward from each hunk's position.
-fn fill_after_context(hunks: &mut [ConflictHunk], lines: &[&str]) {
+/// Fills in the 'after' context for all hunks using explicit 1-indexed
+/// `<<<<<<<` (`start_lines`) and `>>>>>>>` (`end_lines`) marker positions.
+fn fill_after_context(
+    hunks: &mut [ConflictHunk],
+    lines: &[&str],
+    start_lines: &[usize],
+    end_lines: &[usize],
+    context_lines: usize,
+) {
     let hunk_count = hunks.len();
 
-    // First pass: collect the start lines of each hunk for boundary checking
-    let hunk_starts: Vec<usize> = hunks
-        .iter()
-        .map(|h| h.context.start_line_left.saturating_sub(1)) // <<<<<<< marker line
-        .collect();
-
-    // Second pass: fill in after context
     for hunk_index in 0..hunk_count {
-        let hunk = &hunks[hunk_index];
+        // 1-indexed line of >>>>>>> equals 0-indexed line immediately after >>>>>>>
+        let after_start = end_lines[hunk_index];
+        let after_end = after_start.saturating_add(context_lines).min(lines.len());
 
-        // Find where this hunk ends by looking at its right content start line
-        // and counting forward through the right content
-        let right_start = hunk.context.start_line_right;
-        let right_line_count = if hunk.right.text.is_empty() {
-            0
-        } else {
-            hunk.right.text.lines().count()
-        };
-        let end_marker_line = right_start + right_line_count; // Line with >>>>>>>
-
-        // Collect up to DEFAULT_CONTEXT_LINES after the end marker
-        let after_start = end_marker_line;
-        let after_end = (after_start + DEFAULT_CONTEXT_LINES).min(lines.len());
-
-        // Check if next segment is another conflict
+        // Stop before the next conflict's <<<<<<< marker (convert 1-indexed to 0-indexed)
         let next_conflict_start = if hunk_index + 1 < hunk_count {
-            hunk_starts[hunk_index + 1]
+            start_lines[hunk_index + 1].saturating_sub(1)
         } else {
             usize::MAX
         };
@@ -123,5 +130,113 @@ fn fill_after_context(hunks: &mut [ConflictHunk], lines: &[&str]) {
                 .map(|s| (*s).to_string())
                 .collect();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configurable_context_lines_git() {
+        let content = "\
+line 1
+line 2
+line 3
+line 4
+line 5
+<<<<<<< HEAD
+left
+=======
+right
+>>>>>>> branch
+line 6
+line 7
+line 8
+line 9
+line 10";
+
+        let zero = parse_conflict_markers_with_context(content, 0).unwrap();
+        assert!(zero.hunks[0].context.before.is_empty());
+        assert!(zero.hunks[0].context.after.is_empty());
+
+        let five = parse_conflict_markers_with_context(content, 5).unwrap();
+        assert_eq!(
+            five.hunks[0].context.before,
+            vec!["line 1", "line 2", "line 3", "line 4", "line 5"]
+        );
+        assert_eq!(
+            five.hunks[0].context.after,
+            vec!["line 6", "line 7", "line 8", "line 9", "line 10"]
+        );
+    }
+
+    #[test]
+    fn large_context_lines_does_not_bleed_across_adjacent_conflicts() {
+        let content = "\
+top
+<<<<<<< HEAD
+a1
+=======
+b1
+>>>>>>> branch
+between
+<<<<<<< HEAD
+a2
+=======
+b2
+>>>>>>> branch
+bottom";
+
+        let parsed = parse_conflict_markers_with_context(content, 50).unwrap();
+        assert_eq!(parsed.hunks[0].context.before, vec!["top"]);
+        assert_eq!(parsed.hunks[0].context.after, vec!["between"]);
+        assert_eq!(parsed.hunks[1].context.before, vec!["between"]);
+        assert_eq!(parsed.hunks[1].context.after, vec!["bottom"]);
+    }
+
+    #[test]
+    fn configurable_context_lines_jj_snapshot_and_diff() {
+        let snapshot = "\
+l1
+l2
+l3
+l4
+<<<<<<< Conflict 1 of 1
++++++++ Side #1
+left
+------- Base
+base
++++++++ Side #2
+right
+>>>>>>> Conflict 1 of 1
+l5
+l6
+l7
+l8";
+        let parsed = parse_conflict_markers_with_context(snapshot, 4).unwrap();
+        assert_eq!(parsed.hunks[0].context.before, vec!["l1", "l2", "l3", "l4"]);
+        assert_eq!(parsed.hunks[0].context.after, vec!["l5", "l6", "l7", "l8"]);
+
+        let diff = "\
+l1
+l2
+l3
+l4
+<<<<<<< Conflict 1 of 1
++++++++ Side #1
+left
+%%%%%%% Side #2
+ ctx
+-base
++right
+>>>>>>> Conflict 1 of 1
+l5
+l6
+l7
+l8";
+        let parsed = parse_conflict_markers_with_context(diff, 4).unwrap();
+        assert_eq!(parsed.hunks[0].context.before, vec!["l1", "l2", "l3", "l4"]);
+        assert_eq!(parsed.hunks[0].context.after, vec!["l5", "l6", "l7", "l8"]);
     }
 }

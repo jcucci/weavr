@@ -73,8 +73,8 @@ pub enum Command {
 #[derive(Debug, Args)]
 #[allow(clippy::struct_excessive_bools)] // CLI flags are naturally boolean
 pub struct ResolveArgs {
-    /// Files to resolve conflicts in
-    #[arg(required = true, value_name = "FILE")]
+    /// Files to resolve conflicts in (optional when using a multi-file manifest)
+    #[arg(value_name = "FILE")]
     pub files: Vec<PathBuf>,
 
     /// Path to JSON resolutions file, or `-` for stdin
@@ -109,9 +109,21 @@ pub struct ResolveArgs {
 /// Arguments for the `inspect` subcommand.
 #[derive(Debug, Args)]
 pub struct InspectArgs {
-    /// Files to inspect for conflicts
-    #[arg(required = true, value_name = "FILE")]
+    /// Files to inspect for conflicts (auto-discovers via VCS if omitted)
+    #[arg(value_name = "FILE")]
     pub files: Vec<PathBuf>,
+
+    /// VCS backend to use when auto-discovering conflicted files
+    #[arg(long, value_enum, default_value_t = VcsChoice::Auto)]
+    pub vcs: VcsChoice,
+
+    /// Number of context lines to include before and after each conflict hunk
+    #[arg(long, default_value_t = weavr_core::DEFAULT_CONTEXT_LINES, value_name = "N")]
+    pub context_lines: usize,
+
+    /// Include deterministic AST merge availability/preview per hunk (when compiled with `ast`)
+    #[arg(long)]
+    pub include_ast_preview: bool,
 }
 
 /// Scope for jj configuration.
@@ -657,6 +669,9 @@ mod tests {
         let cli = Cli::parse_from(["weavr", "inspect", "file.rs"]);
         if let Some(Command::Inspect(args)) = cli.command {
             assert_eq!(args.files, vec![PathBuf::from("file.rs")]);
+            assert_eq!(args.vcs, VcsChoice::Auto);
+            assert_eq!(args.context_lines, weavr_core::DEFAULT_CONTEXT_LINES);
+            assert!(!args.include_ast_preview);
         } else {
             panic!("expected Inspect command");
         }
@@ -673,9 +688,24 @@ mod tests {
     }
 
     #[test]
-    fn cli_parse_inspect_requires_file() {
-        let result = Cli::try_parse_from(["weavr", "inspect"]);
-        assert!(result.is_err());
+    fn cli_parse_inspect_auto_discover_and_flags() {
+        let cli = Cli::parse_from([
+            "weavr",
+            "inspect",
+            "--vcs",
+            "git",
+            "--context-lines",
+            "10",
+            "--include-ast-preview",
+        ]);
+        if let Some(Command::Inspect(args)) = cli.command {
+            assert!(args.files.is_empty());
+            assert_eq!(args.vcs, VcsChoice::Git);
+            assert_eq!(args.context_lines, 10);
+            assert!(args.include_ast_preview);
+        } else {
+            panic!("expected Inspect command");
+        }
     }
 
     #[test]
@@ -723,9 +753,14 @@ mod tests {
     }
 
     #[test]
-    fn cli_parse_resolve_requires_file() {
-        let result = Cli::try_parse_from(["weavr", "resolve", "--resolutions", "r.json"]);
-        assert!(result.is_err());
+    fn cli_parse_resolve_allows_omitting_files_for_manifest() {
+        let cli = Cli::parse_from(["weavr", "resolve", "--resolutions", "manifest.json"]);
+        if let Some(Command::Resolve(args)) = cli.command {
+            assert!(args.files.is_empty());
+            assert_eq!(args.resolutions, PathBuf::from("manifest.json"));
+        } else {
+            panic!("expected Resolve command");
+        }
     }
 
     #[test]

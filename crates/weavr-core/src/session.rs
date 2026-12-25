@@ -8,9 +8,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    parse_conflict_markers, ApplyError, CompletionError, ConflictHunk, FileVersion, HunkId,
-    HunkState, LifecycleError, MergeInput, MergeResult, MergeSummary, ParseError, ParsedConflict,
-    PartialApplyResult, Resolution, ResolutionError, Segment, ValidationError,
+    parse_conflict_markers_with_context, ApplyError, CompletionError, ConflictFormat, ConflictHunk,
+    FileVersion, HunkId, HunkState, LifecycleError, MergeInput, MergeResult, MergeSummary,
+    ParseError, ParsedConflict, PartialApplyResult, Resolution, ResolutionError, Segment,
+    ValidationError, DEFAULT_CONTEXT_LINES,
 };
 
 /// The state of a merge session.
@@ -42,6 +43,8 @@ pub struct MergeSession {
     hunks: Vec<ConflictHunk>,
     /// File structure (clean segments and conflict references).
     segments: Vec<Segment>,
+    /// Detected conflict marker format, if any conflicts were found.
+    format: Option<ConflictFormat>,
     /// Current session state.
     state: MergeState,
     /// Applied resolutions.
@@ -63,6 +66,7 @@ impl MergeSession {
             input,
             hunks: Vec::new(),
             segments: Vec::new(),
+            format: None,
             state: MergeState::Parsed,
             resolutions: HashMap::new(),
         })
@@ -100,9 +104,26 @@ impl MergeSession {
     /// assert_eq!(session.hunks().len(), 1);
     /// ```
     pub fn from_conflicted(content: &str, path: PathBuf) -> Result<Self, ParseError> {
+        Self::from_conflicted_with_context(content, path, DEFAULT_CONTEXT_LINES)
+    }
+
+    /// Creates a merge session by parsing existing conflict markers with a
+    /// configurable number of surrounding context lines per hunk.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ParseError` if conflict markers are malformed.
+    pub fn from_conflicted_with_context(
+        content: &str,
+        path: PathBuf,
+        context_lines: usize,
+    ) -> Result<Self, ParseError> {
         let ParsedConflict {
-            hunks, segments, ..
-        } = parse_conflict_markers(content)?;
+            hunks,
+            segments,
+            format,
+            ..
+        } = parse_conflict_markers_with_context(content, context_lines)?;
 
         // Determine state based on whether conflicts were found
         let state = if hunks.is_empty() {
@@ -128,6 +149,7 @@ impl MergeSession {
         Ok(Self {
             input,
             hunks,
+            format,
             state,
             resolutions: HashMap::new(),
             segments,
@@ -138,6 +160,12 @@ impl MergeSession {
     #[must_use]
     pub fn hunks(&self) -> &[ConflictHunk] {
         &self.hunks
+    }
+
+    /// Returns the detected conflict marker format, or `None` if the file had no conflicts.
+    #[must_use]
+    pub fn format(&self) -> Option<ConflictFormat> {
+        self.format
     }
 
     /// Returns the current session state.
@@ -395,6 +423,24 @@ impl MergeSession {
         // Transition to Validated
         self.state = MergeState::Validated;
 
+        Ok(())
+    }
+
+    /// Validates that no resolved hunk's content contains conflict markers.
+    ///
+    /// Unlike [`validate`](Self::validate), this is a read-only check that can
+    /// be called before [`apply_partial`](Self::apply_partial) without requiring
+    /// every hunk to be resolved or transitioning session state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ValidationError::MarkersRemain`] if any resolved hunk contains
+    /// conflict markers.
+    pub fn validate_resolved_hunks(&self) -> Result<(), ValidationError> {
+        let marker_count = self.count_conflict_markers();
+        if marker_count > 0 {
+            return Err(ValidationError::MarkersRemain(marker_count));
+        }
         Ok(())
     }
 

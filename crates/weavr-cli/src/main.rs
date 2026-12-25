@@ -111,7 +111,16 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
                 return init::run(args);
             }
             cli::Command::Inspect(args) => {
-                return inspect::run(args);
+                #[cfg(feature = "ast")]
+                let cfg = if args.include_ast_preview {
+                    let raw_config = config::load_config(cli.config.as_deref())?;
+                    Some(WeavrConfig::from_raw(&raw_config)?)
+                } else {
+                    None
+                };
+                #[cfg(not(feature = "ast"))]
+                let cfg: Option<WeavrConfig> = None;
+                return inspect::run(args, cfg.as_ref());
             }
             cli::Command::Resolve(args) => {
                 let raw_config = config::load_config(cli.config.as_deref())?;
@@ -462,9 +471,11 @@ fn build_ai_provider(ai_config: &weavr_ai::AiConfig) -> Result<weavr_ai::AiStrat
 fn main() {
     let cli = Cli::parse();
 
-    // Determine the effective format — merge-driver has its own --format flag
+    // Determine the effective format — subcommands may have their own format
     let effective_format = match &cli.command {
         Some(cli::Command::MergeDriver(args)) => args.format,
+        Some(cli::Command::Resolve(args)) => args.format,
+        Some(cli::Command::Inspect(_)) => OutputFormat::Json,
         _ => cli.format,
     };
 

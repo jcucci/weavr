@@ -101,8 +101,9 @@ impl ConflictHunk {
 
     /// Returns a hash of the hunk's content (all sides and bases).
     ///
-    /// Used for caching AI explanations — identical content produces the same
-    /// hash, and any change in content automatically invalidates the cache.
+    /// Used for caching AI explanations and optimistic concurrency checks —
+    /// identical content produces the same hash, and any change in content
+    /// automatically invalidates it.
     #[must_use]
     pub fn content_hash(&self) -> u64 {
         use std::hash::{Hash, Hasher};
@@ -119,6 +120,20 @@ impl ConflictHunk {
             base.text.hash(&mut hasher);
         }
         hasher.finish()
+    }
+
+    /// Returns [`content_hash`](Self::content_hash) formatted as a 16-character
+    /// lowercase hexadecimal string.
+    #[must_use]
+    pub fn content_hash_hex(&self) -> String {
+        format!("{:016x}", self.content_hash())
+    }
+
+    /// Returns `true` if `expected_hex` matches this hunk's [`content_hash_hex`](Self::content_hash_hex)
+    /// (case-insensitive).
+    #[must_use]
+    pub fn matches_hash(&self, expected_hex: &str) -> bool {
+        self.content_hash_hex().eq_ignore_ascii_case(expected_hex)
     }
 
     /// Iterates over all sides: left, right, then extra sides.
@@ -245,6 +260,19 @@ mod tests {
         b.id = HunkId(99);
         b.state = HunkState::Invalid;
         assert_eq!(a.content_hash(), b.content_hash());
+    }
+
+    #[test]
+    fn content_hash_hex_is_16_lowercase_hex_chars() {
+        let hunk = make_hunk("left", "right", Some("base"));
+        let hex = hunk.content_hash_hex();
+        assert_eq!(hex.len(), 16);
+        assert!(hex
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(hunk.matches_hash(&hex));
+        assert!(hunk.matches_hash(&hex.to_uppercase()));
+        assert!(!hunk.matches_hash("0000000000000000"));
     }
 
     fn make_multi_hunk(extras: &[&str], extra_bases: &[&str]) -> ConflictHunk {

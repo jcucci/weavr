@@ -180,6 +180,7 @@ fn resolve_hunk(
                 provider: None,
                 confidence: None,
                 explanation: None,
+                rationale: None,
                 note: None,
             });
             Ok(headless::HunkDecision::Resolved(
@@ -193,6 +194,7 @@ fn resolve_hunk(
                 provider: None,
                 confidence: None,
                 explanation: None,
+                rationale: None,
                 note: None,
             });
             Ok(headless::HunkDecision::Resolved(
@@ -206,6 +208,7 @@ fn resolve_hunk(
                 provider: None,
                 confidence: None,
                 explanation: None,
+                rationale: None,
                 note: None,
             });
             let options = weavr_core::AcceptBothOptions {

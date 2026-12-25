@@ -104,18 +104,28 @@ When `--strategy=ast` is used, `weavr merge-driver` detects the language from `%
 Dump structured conflict data as JSON.
 
 ```bash
-weavr inspect <FILE...>
+weavr inspect [OPTIONS] [FILE...]
 ```
 
-Outputs hunk IDs, content, and context for each conflict in the given files. Useful for scripted workflows paired with `weavr resolve`.
+When `FILE...` is omitted, `weavr inspect` auto-discovers conflicted files via the active VCS backend (`--vcs`).
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--vcs` | `auto` | VCS backend for auto-discovery (`auto\|git\|jj`) |
+| `--context-lines` | `3` | Number of surrounding context lines before and after each conflict hunk |
+| `--include-ast-preview` | `false` | Include deterministic AST merge availability and preview per hunk (when compiled with `ast`) |
+
+Each file entry includes `file`, detected `language`, detected conflict `format` (`git`, `jj_snapshot`, or `jj_diff`), and `hunks`. Each hunk includes `id`, a deterministic 16-character hex `content_hash`, `left`, `right`, `base`, `context`, and (when `--include-ast-preview` is set) `ast_preview`.
 
 ### `weavr resolve`
 
-Apply per-hunk resolutions from a JSON map.
+Apply per-hunk resolutions from a JSON manifest or single-file map.
 
 ```bash
-weavr resolve <FILE...> --resolutions <PATH>
+weavr resolve [OPTIONS] [FILE...] --resolutions <PATH>
 ```
+
+`FILE...` is optional when `--resolutions` supplies a multi-file manifest (target paths are inferred from the manifest; passing `FILE...` filters the manifest to those paths). For the legacy single-file `{ "resolutions": [...] }` format, at least one `FILE` argument is required.
 
 | Flag | Description |
 |------|-------------|
@@ -125,22 +135,46 @@ weavr resolve <FILE...> --resolutions <PATH>
 | `--dedupe` | Enable deduplication for `both` strategy |
 | `--auto-stage` | Stage resolved files |
 | `--vcs` | VCS backend |
-| `--format` | Output format |
+| `--format` | Output format (`text\|json`) |
 
 **Supported resolution strategies in JSON:** `left`, `right`, `both`, `manual` (requires `"content"`), `ast`, and `ai`.
 
-**Scripted workflow example:**
+**Multi-file manifest format:**
+
+```json
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "src/lib.rs",
+      "resolutions": [
+        {
+          "hunk_id": 0,
+          "expected_hash": "a1b2c3d4e5f60708",
+          "strategy": "manual",
+          "content": "...",
+          "confidence": 92,
+          "rationale": "Preserved both error variants and updated match arm"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `expected_hash` (optional): optimistic concurrency check against `content_hash` from `weavr inspect`. All files, hunk IDs, and hashes are validated before any file is written to disk — a mismatch exits with code `2` and leaves all files untouched.
+- `confidence` (`0..=100`, optional) and `rationale` (optional): preserved in `weavr resolve --format=json` output for audit logs and downstream review.
+- Legacy single-file `{ "resolutions": [...] }` input remains fully supported (and also accepts `expected_hash`, `confidence`, and `rationale`).
+
+**Agent / scripted workflow example:**
 
 ```bash
-# 1. Run an AST pre-pass to resolve structural conflicts and leave ambiguous ones marked
-weavr --headless --strategy=ast --partial src/lib.rs
+# 1. Auto-discover conflicted files with wider context and AST previews
+weavr inspect --context-lines 8 --include-ast-preview > conflicts.json
 
-# 2. Inspect remaining conflicts and get hunk IDs
-weavr inspect src/lib.rs > conflicts.json
-
-# 3. Build a resolution map (manually or programmatically, e.g. using "ast", "left", "manual")
-# 4. Apply resolutions
-weavr resolve src/lib.rs --resolutions decisions.json
+# 2. Build a hash-guarded multi-file manifest from conflicts.json
+# 3. Apply atomically across all files (or pipe via stdin with --resolutions -)
+weavr resolve --format=json --resolutions manifest.json
 ```
 
 ## Exit codes

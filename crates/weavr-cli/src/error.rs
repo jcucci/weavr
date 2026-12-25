@@ -59,6 +59,17 @@ pub enum CliError {
     #[error("Invalid arguments: {0}")]
     InvalidArgs(String),
 
+    #[error(
+        "Hash mismatch for {} hunk {hunk_id}: expected {expected}, found {actual}",
+        path.display()
+    )]
+    HashMismatch {
+        path: PathBuf,
+        hunk_id: u32,
+        expected: String,
+        actual: String,
+    },
+
     #[error("Init error: {0}")]
     Init(String),
 
