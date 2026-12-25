@@ -29,6 +29,17 @@ weavr
 
 See [Installation](docs/installation.md) for feature flags and platform notes.
 
+## AI coding agent skill
+
+weavr ships a portable [Agent Skill](skills/weavr/SKILL.md) (`skills/weavr/SKILL.md`) for Claude Code, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, and other harnesses supporting the open `SKILL.md` standard:
+
+```bash
+# Install via the skills CLI
+npx skills add jcucci/weavr
+```
+
+Or copy/symlink `skills/weavr` directly into your harness's skills directory (`.agents/skills/weavr`, `.claude/skills/weavr`, `.codex/skills/weavr`, `.cursor/skills/weavr`, or `.gemini/skills/weavr`). See [AI integration](docs/ai.md#portable-agent-skill) for details.
+
 ## Features
 
 | Feature | Description | Docs |
