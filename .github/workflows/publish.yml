@@ -1,6 +1,8 @@
 name: Publish to crates.io
 
 on:
+  workflow_call:
+  workflow_dispatch:
   release:
     types: [published]
 
@@ -11,7 +13,7 @@ env:
 jobs:
   publish:
     name: Publish crates
-    if: github.event.release.prerelease == false
+    if: github.event_name != 'release' || github.event.release.prerelease == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,21 +21,28 @@ jobs:
 
       # Tier 1: No internal dependencies
       - name: Publish weavr-core
-        run: cargo publish -p weavr-core
+        run: .github/scripts/publish-with-retry.sh weavr-core
 
+      - name: Publish weavr-vcs
+        run: .github/scripts/publish-with-retry.sh weavr-vcs
+
+      # Tier 2: Depend on Tier 1 (retry with backoff for index propagation)
       - name: Publish weavr-git
-        run: cargo publish -p weavr-git
+        run: .github/scripts/publish-with-retry.sh weavr-git
 
-      # Tier 2: Depend on core (retry with backoff for index propagation)
+      - name: Publish weavr-jj
+        run: .github/scripts/publish-with-retry.sh weavr-jj
+
       - name: Publish weavr-ai
         run: .github/scripts/publish-with-retry.sh weavr-ai
 
       - name: Publish weavr-ast
         run: .github/scripts/publish-with-retry.sh weavr-ast
 
+      # Tier 3: Depends on weavr-core and weavr-ast
       - name: Publish weavr-tui
         run: .github/scripts/publish-with-retry.sh weavr-tui
 
-      # Tier 3: Depends on all
+      # Tier 4: Depends on all
       - name: Publish weavr-cli
         run: .github/scripts/publish-with-retry.sh weavr-cli

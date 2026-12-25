@@ -114,6 +114,7 @@ Press `:` to enter command mode (Vim-style).
 | Command | Action |
 |---------|--------|
 | `:w` | Save file |
+| `:wa` | Save and stage resolved file |
 | `:q` | Quit (fails if unresolved hunks remain) |
 | `:wq` | Save and quit |
 | `:w!` | Save with unresolved hunks (conflict markers preserved) |
