@@ -2,6 +2,8 @@
 //!
 //! All types in this module are **stable** and covered by semantic versioning.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 /// The conflict marker format used in a file.
@@ -13,6 +15,24 @@ pub enum ConflictFormat {
     JjSnapshot,
     /// Jujutsu diff format (`%%%%%%%` for diff sections, `+++++++` for snapshot sides).
     JjDiff,
+}
+
+impl ConflictFormat {
+    /// Returns the canonical snake\_case identifier for this format (`"git"`, `"jj_snapshot"`, or `"jj_diff"`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Git => "git",
+            Self::JjSnapshot => "jj_snapshot",
+            Self::JjDiff => "jj_diff",
+        }
+    }
+}
+
+impl fmt::Display for ConflictFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// Detects the conflict marker format used in file content.
@@ -132,5 +152,15 @@ mod tests {
     fn detect_format_jj_snapshot_not_confused_with_diff() {
         let content = "<<<<<<< Conflict 1 of 1\n+++++++ Side #1\nleft\n------- Base\nbase\n+++++++ Side #2\nright\n>>>>>>> Conflict 1 of 1";
         assert_eq!(detect_format(content), Some(ConflictFormat::JjSnapshot));
+    }
+
+    #[test]
+    fn conflict_format_as_str_and_display() {
+        assert_eq!(ConflictFormat::Git.as_str(), "git");
+        assert_eq!(ConflictFormat::JjSnapshot.as_str(), "jj_snapshot");
+        assert_eq!(ConflictFormat::JjDiff.as_str(), "jj_diff");
+        assert_eq!(ConflictFormat::Git.to_string(), "git");
+        assert_eq!(ConflictFormat::JjSnapshot.to_string(), "jj_snapshot");
+        assert_eq!(ConflictFormat::JjDiff.to_string(), "jj_diff");
     }
 }

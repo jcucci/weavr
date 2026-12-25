@@ -54,6 +54,8 @@ pub struct JsonHunkResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explanation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
@@ -80,17 +82,37 @@ pub struct JsonInspectOutput {
 #[derive(Debug, Serialize)]
 pub struct JsonInspectFile {
     pub file: PathBuf,
+    pub language: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
     pub hunks: Vec<JsonInspectHunk>,
+}
+
+/// Deterministic AST merge preview for a conflict hunk.
+#[derive(Debug, Serialize)]
+pub struct JsonAstPreview {
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// Per-hunk entry in inspect JSON output.
 #[derive(Debug, Serialize)]
 pub struct JsonInspectHunk {
     pub id: u32,
+    pub content_hash: String,
     pub left: String,
     pub right: String,
     pub base: Option<String>,
     pub context: JsonInspectContext,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ast_preview: Option<JsonAstPreview>,
 }
 
 /// Context surrounding a conflict hunk.

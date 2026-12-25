@@ -1,0 +1,800 @@
+//! Integration tests for the upgraded `weavr inspect` and `weavr resolve`
+//! multi-file, hash-guarded agent protocol.
+
+use std::io::Write;
+use std::process::Command as StdCommand;
+
+use assert_cmd::Command;
+use serde_json::{json, Value};
+use tempfile::NamedTempFile;
+
+fn weavr_cmd() -> Command {
+    Command::cargo_bin("weavr").unwrap()
+}
+
+const RUST_CONFLICT_A: &str = "\
+line 1
+line 2
+line 3
+line 4
+<<<<<<< HEAD
+fn alpha() -> i32 { 1 }
+=======
+fn alpha() -> i32 { 2 }
+>>>>>>> branch
+line 5
+line 6
+line 7
+line 8
+";
+
+const TS_CONFLICT_B: &str = "\
+const header = true;
+<<<<<<< HEAD
+export const value = \"left\";
+=======
+export const value = \"right\";
+>>>>>>> branch
+const footer = true;
+";
+
+fn init_git_repo_with_conflict() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let run_git = |args: &[&str]| {
+        let out = StdCommand::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_git(&["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/a.rs"), "fn a() { 0 }\n").unwrap();
+    std::fs::write(dir.path().join("src/b.ts"), "export const b = 0;\n").unwrap();
+    run_git(&["add", "."]);
+    run_git(&["commit", "-q", "-m", "base"]);
+
+    run_git(&["checkout", "-q", "-b", "feature"]);
+    std::fs::write(dir.path().join("src/a.rs"), "fn a() { 2 }\n").unwrap();
+    std::fs::write(dir.path().join("src/b.ts"), "export const b = 2;\n").unwrap();
+    run_git(&["commit", "-q", "-am", "feature"]);
+
+    run_git(&["checkout", "-q", "main"]);
+    std::fs::write(dir.path().join("src/a.rs"), "fn a() { 1 }\n").unwrap();
+    std::fs::write(dir.path().join("src/b.ts"), "export const b = 1;\n").unwrap();
+    run_git(&["commit", "-q", "-am", "main"]);
+
+    // Merge fails with conflicts in both src/a.rs and src/b.ts
+    let merge = StdCommand::new("git")
+        .args(["merge", "feature"])
+        .current_dir(dir.path())
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "expected merge conflict");
+
+    dir
+}
+
+// =========================================================================
+// inspect tests
+// =========================================================================
+
+#[test]
+fn inspect_outputs_language_format_hash_and_context_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let rust_file = dir.path().join("lib.rs");
+    std::fs::write(&rust_file, RUST_CONFLICT_A).unwrap();
+
+    let output = weavr_cmd()
+        .args([
+            "inspect",
+            "--context-lines",
+            "4",
+            rust_file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    let files = json["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["language"], "rust");
+    assert_eq!(files[0]["format"], "git");
+
+    let hunk = &files[0]["hunks"][0];
+    assert_eq!(hunk["id"], 0);
+    let hash = hunk["content_hash"].as_str().expect("content_hash string");
+    assert_eq!(hash.len(), 16);
+    assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(hunk["context"]["before"].as_array().unwrap().len(), 4);
+    assert_eq!(hunk["context"]["after"].as_array().unwrap().len(), 4);
+    assert!(hunk.get("ast_preview").is_none());
+}
+
+#[test]
+fn inspect_auto_discovers_conflicted_files_in_git_repo() {
+    let dir = init_git_repo_with_conflict();
+
+    let output = weavr_cmd()
+        .args(["inspect", "--vcs", "git"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    let files = json["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+
+    let paths: Vec<&str> = files.iter().map(|f| f["file"].as_str().unwrap()).collect();
+    assert!(paths.contains(&"src/a.rs"), "paths: {paths:?}");
+    assert!(paths.contains(&"src/b.ts"), "paths: {paths:?}");
+
+    for file in files {
+        assert_eq!(file["format"], "git");
+        let hunks = file["hunks"].as_array().unwrap();
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0]["content_hash"].as_str().unwrap().len(), 16);
+    }
+}
+
+#[test]
+fn inspect_detects_jj_formats_via_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = dir.path().join("snap.rs");
+    std::fs::write(
+        &snap,
+        "<<<<<<< Conflict 1 of 1\n+++++++ Side #1\nleft\n------- Base\nbase\n+++++++ Side #2\nright\n>>>>>>> Conflict 1 of 1\n",
+    )
+    .unwrap();
+    let diff = dir.path().join("diff.go");
+    std::fs::write(
+        &diff,
+        "<<<<<<< Conflict 1 of 1\n+++++++ Side #1\nleft\n%%%%%%% Side #2\n ctx\n-base\n+right\n>>>>>>> Conflict 1 of 1\n",
+    )
+    .unwrap();
+
+    let output = weavr_cmd()
+        .args(["inspect", snap.to_str().unwrap(), diff.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    assert_eq!(json["files"][0]["language"], "rust");
+    assert_eq!(json["files"][0]["format"], "jj_snapshot");
+    assert_eq!(json["files"][1]["language"], "go");
+    assert_eq!(json["files"][1]["format"], "jj_diff");
+}
+
+#[cfg(feature = "ast-rust")]
+#[test]
+fn inspect_include_ast_preview_with_ast_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lib.rs");
+    std::fs::write(
+        &file,
+        "\
+<<<<<<< HEAD
+use std::collections::HashMap;
+use std::io;
+=======
+use std::collections::HashMap;
+use std::path::PathBuf;
+>>>>>>> branch
+
+<<<<<<< HEAD
+fn foo() -> i32 { 1 }
+=======
+fn foo() -> i32 { 2 }
+>>>>>>> branch
+",
+    )
+    .unwrap();
+
+    let output = weavr_cmd()
+        .args(["inspect", "--include-ast-preview", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    let hunks = json["files"][0]["hunks"].as_array().unwrap();
+    assert_eq!(hunks.len(), 2);
+
+    assert_eq!(hunks[0]["ast_preview"]["available"], true);
+    let merged = hunks[0]["ast_preview"]["content"].as_str().unwrap();
+    assert!(merged.contains("std::io"));
+    assert!(merged.contains("std::path::PathBuf"));
+    assert!(hunks[0]["ast_preview"]["confidence"].is_u64());
+
+    assert_eq!(hunks[1]["ast_preview"]["available"], false);
+    assert!(hunks[1]["ast_preview"].get("content").is_none());
+    assert!(hunks[1]["ast_preview"]["reason"].is_string());
+}
+
+#[cfg(not(feature = "ast"))]
+#[test]
+fn inspect_include_ast_preview_without_ast_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lib.rs");
+    std::fs::write(&file, RUST_CONFLICT_A).unwrap();
+
+    let output = weavr_cmd()
+        .args(["inspect", "--include-ast-preview", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    let preview = &json["files"][0]["hunks"][0]["ast_preview"];
+    assert_eq!(preview["available"], false);
+    assert!(preview["reason"].as_str().unwrap().contains("not enabled"));
+}
+
+// =========================================================================
+// resolve tests: multi-file, single-file, stdin, hash-guard, metadata
+// =========================================================================
+
+#[test]
+fn inspect_then_resolve_multi_file_manifest_with_hashes_and_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_a = dir.path().join("a.rs");
+    let file_b = dir.path().join("b.ts");
+    std::fs::write(&file_a, RUST_CONFLICT_A).unwrap();
+    std::fs::write(&file_b, TS_CONFLICT_B).unwrap();
+
+    // Step 1: inspect both files to get their content_hashes
+    let inspect_out = weavr_cmd()
+        .args([
+            "inspect",
+            file_a.to_str().unwrap(),
+            file_b.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(inspect_out.status.success());
+    let inspect_json: Value = serde_json::from_slice(&inspect_out.stdout).unwrap();
+    let hash_a = inspect_json["files"][0]["hunks"][0]["content_hash"]
+        .as_str()
+        .unwrap();
+    let hash_b = inspect_json["files"][1]["hunks"][0]["content_hash"]
+        .as_str()
+        .unwrap();
+
+    // Step 2: build multi-file manifest with expected_hash, confidence, rationale
+    let manifest = json!({
+        "version": 1,
+        "files": [
+            {
+                "path": file_a,
+                "resolutions": [
+                    {
+                        "hunk_id": 0,
+                        "expected_hash": hash_a,
+                        "strategy": "manual",
+                        "content": "fn alpha() -> i32 { 3 }",
+                        "confidence": 92,
+                        "rationale": "Combined both numeric values"
+                    }
+                ]
+            },
+            {
+                "path": file_b,
+                "resolutions": [
+                    {
+                        "hunk_id": 0,
+                        "expected_hash": hash_b,
+                        "strategy": "right",
+                        "confidence": 88,
+                        "rationale": "Prefer incoming TypeScript export"
+                    }
+                ]
+            }
+        ]
+    });
+
+    let mut manifest_file = NamedTempFile::new().unwrap();
+    write!(manifest_file, "{manifest}").unwrap();
+    manifest_file.flush().unwrap();
+
+    // Step 3: resolve WITHOUT passing FILE... args
+    let resolve_out = weavr_cmd()
+        .args([
+            "resolve",
+            "--format=json",
+            "--resolutions",
+            manifest_file.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        resolve_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resolve_out.stderr)
+    );
+
+    let resolve_json: Value = serde_json::from_slice(&resolve_out.stdout).unwrap();
+    let results = resolve_json["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+
+    assert_eq!(results[0]["resolved_hunks"], 1);
+    assert_eq!(results[0]["written"], true);
+    assert_eq!(results[0]["hunks"][0]["strategy"], "manual");
+    assert_eq!(results[0]["hunks"][0]["confidence"], 92);
+    assert_eq!(
+        results[0]["hunks"][0]["rationale"],
+        "Combined both numeric values"
+    );
+
+    assert_eq!(results[1]["resolved_hunks"], 1);
+    assert_eq!(results[1]["written"], true);
+    assert_eq!(results[1]["hunks"][0]["strategy"], "right");
+    assert_eq!(results[1]["hunks"][0]["confidence"], 88);
+    assert_eq!(
+        results[1]["hunks"][0]["rationale"],
+        "Prefer incoming TypeScript export"
+    );
+
+    // Verify both files were written accurately
+    let content_a = std::fs::read_to_string(&file_a).unwrap();
+    assert!(content_a.contains("fn alpha() -> i32 { 3 }"));
+    assert!(!content_a.contains("<<<<<<<"));
+
+    let content_b = std::fs::read_to_string(&file_b).unwrap();
+    assert!(content_b.contains("export const value = \"right\";"));
+    assert!(!content_b.contains("<<<<<<<"));
+}
+
+#[test]
+fn resolve_single_file_backwards_compatible_and_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_a = dir.path().join("a.rs");
+    std::fs::write(&file_a, RUST_CONFLICT_A).unwrap();
+
+    let payload = json!({
+        "resolutions": [
+            {
+                "hunk_id": 0,
+                "strategy": "left",
+                "confidence": 99,
+                "rationale": "Keep HEAD implementation"
+            }
+        ]
+    });
+
+    let output = weavr_cmd()
+        .args([
+            "resolve",
+            "--format=json",
+            "--resolutions",
+            "-",
+            file_a.to_str().unwrap(),
+        ])
+        .write_stdin(payload.to_string())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["results"][0]["resolved_hunks"], 1);
+    assert_eq!(json["results"][0]["hunks"][0]["confidence"], 99);
+    assert_eq!(
+        json["results"][0]["hunks"][0]["rationale"],
+        "Keep HEAD implementation"
+    );
+
+    let content = std::fs::read_to_string(&file_a).unwrap();
+    assert!(content.contains("fn alpha() -> i32 { 1 }"));
+    assert!(!content.contains("<<<<<<<"));
+}
+
+#[test]
+fn resolve_multi_file_manifest_via_stdin_without_file_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_a = dir.path().join("a.rs");
+    let file_b = dir.path().join("b.ts");
+    std::fs::write(&file_a, RUST_CONFLICT_A).unwrap();
+    std::fs::write(&file_b, TS_CONFLICT_B).unwrap();
+
+    let manifest = json!({
+        "version": 1,
+        "files": [
+            {
+                "path": file_a,
+                "resolutions": [{"hunk_id": 0, "strategy": "left"}]
+            },
+            {
+                "path": file_b,
+                "resolutions": [{"hunk_id": 0, "strategy": "right"}]
+            }
+        ]
+    });
+
+    let output = weavr_cmd()
+        .args(["resolve", "--format=json", "--resolutions", "-"])
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["results"].as_array().unwrap().len(), 2);
+    assert!(std::fs::read_to_string(&file_a)
+        .unwrap()
+        .contains("fn alpha() -> i32 { 1 }"));
+    assert!(std::fs::read_to_string(&file_b)
+        .unwrap()
+        .contains("export const value = \"right\";"));
+}
+
+#[test]
+fn resolve_hash_mismatch_aborts_atomically_with_json_error_and_no_disk_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_a = dir.path().join("a.rs");
+    let file_b = dir.path().join("b.ts");
+    std::fs::write(&file_a, RUST_CONFLICT_A).unwrap();
+    std::fs::write(&file_b, TS_CONFLICT_B).unwrap();
+
+    // Get real hash for file_a, use stale hash for file_b
+    let inspect_out = weavr_cmd()
+        .args(["inspect", file_a.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let inspect_json: Value = serde_json::from_slice(&inspect_out.stdout).unwrap();
+    let valid_hash_a = inspect_json["files"][0]["hunks"][0]["content_hash"]
+        .as_str()
+        .unwrap();
+
+    let manifest = json!({
+        "version": 1,
+        "files": [
+            {
+                "path": file_a,
+                "resolutions": [
+                    {"hunk_id": 0, "expected_hash": valid_hash_a, "strategy": "left"}
+                ]
+            },
+            {
+                "path": file_b,
+                "resolutions": [
+                    {"hunk_id": 0, "expected_hash": "0000000000000000", "strategy": "right"}
+                ]
+            }
+        ]
+    });
+
+    let output = weavr_cmd()
+        .args(["resolve", "--format=json", "--resolutions", "-"])
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+
+    let err_json: Value =
+        serde_json::from_slice(&output.stderr).expect("stderr should contain JSON error");
+    let err_msg = err_json["error"].as_str().unwrap();
+    assert!(err_msg.contains("Hash mismatch"), "err: {err_msg}");
+
+    // Verify neither file_a nor file_b was modified on disk
+    assert_eq!(std::fs::read_to_string(&file_a).unwrap(), RUST_CONFLICT_A);
+    assert_eq!(std::fs::read_to_string(&file_b).unwrap(), TS_CONFLICT_B);
+}
+
+#[test]
+fn resolve_auto_discovered_git_conflicts_end_to_end() {
+    let dir = init_git_repo_with_conflict();
+
+    // 1. Auto-discover conflicted files via `weavr inspect`
+    let inspect_out = weavr_cmd()
+        .args(["inspect", "--vcs", "git"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(inspect_out.status.success());
+    let inspect_json: Value = serde_json::from_slice(&inspect_out.stdout).unwrap();
+    let inspected_files = inspect_json["files"].as_array().unwrap();
+    assert_eq!(inspected_files.len(), 2);
+
+    // 2. Build a hash-guarded multi-file manifest directly from inspect output
+    let manifest_files: Vec<Value> = inspected_files
+        .iter()
+        .map(|f| {
+            let path = f["file"].as_str().unwrap();
+            let hash = f["hunks"][0]["content_hash"].as_str().unwrap();
+            json!({
+                "path": path,
+                "resolutions": [
+                    {
+                        "hunk_id": 0,
+                        "expected_hash": hash,
+                        "strategy": "right",
+                        "confidence": 95,
+                        "rationale": "Accept feature branch change"
+                    }
+                ]
+            })
+        })
+        .collect();
+    let manifest = json!({
+        "version": 1,
+        "files": manifest_files
+    });
+
+    // 3. Apply the manifest via stdin with no FILE... args
+    let resolve_out = weavr_cmd()
+        .args(["resolve", "--format=json", "--resolutions", "-"])
+        .current_dir(dir.path())
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        resolve_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resolve_out.stderr)
+    );
+
+    // 4. Verify both files are resolved without conflict markers
+    let content_a = std::fs::read_to_string(dir.path().join("src/a.rs")).unwrap();
+    let content_b = std::fs::read_to_string(dir.path().join("src/b.ts")).unwrap();
+    assert_eq!(content_a.trim(), "fn a() { 2 }");
+    assert!(!content_a.contains("<<<<<<<"));
+    assert_eq!(content_b.trim(), "export const b = 2;");
+    assert!(!content_b.contains("<<<<<<<"));
+}
+
+#[test]
+fn resolve_manifest_filtered_by_explicit_cli_file_arg() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_a = dir.path().join("a.rs");
+    let file_b = dir.path().join("b.ts");
+    std::fs::write(&file_a, RUST_CONFLICT_A).unwrap();
+    std::fs::write(&file_b, TS_CONFLICT_B).unwrap();
+
+    let manifest = json!({
+        "version": 1,
+        "files": [
+            {
+                "path": file_a,
+                "resolutions": [{"hunk_id": 0, "strategy": "left"}]
+            },
+            {
+                "path": file_b,
+                "resolutions": [{"hunk_id": 0, "strategy": "right"}]
+            }
+        ]
+    });
+
+    // Pass only file_a on CLI — only file_a should be resolved, file_b untouched
+    let output = weavr_cmd()
+        .args([
+            "resolve",
+            "--format=json",
+            "--resolutions",
+            "-",
+            file_a.to_str().unwrap(),
+        ])
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["results"].as_array().unwrap().len(), 1);
+
+    assert!(std::fs::read_to_string(&file_a)
+        .unwrap()
+        .contains("fn alpha() -> i32 { 1 }"));
+    assert_eq!(std::fs::read_to_string(&file_b).unwrap(), TS_CONFLICT_B);
+}
+
+#[test]
+fn inspect_and_resolve_from_subdirectory_ignores_decoy_file() {
+    let dir = init_git_repo_with_conflict();
+    let subdir = dir.path().join("sub");
+    // Create a decoy file at sub/src/a.rs that must NOT be read instead of repo-root src/a.rs
+    std::fs::create_dir_all(subdir.join("src")).unwrap();
+    std::fs::write(subdir.join("src/a.rs"), "decoy content\n").unwrap();
+
+    // 1. Inspect from subdirectory
+    let inspect_out = weavr_cmd()
+        .args(["inspect", "--vcs", "git"])
+        .current_dir(&subdir)
+        .output()
+        .unwrap();
+    assert!(
+        inspect_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&inspect_out.stderr)
+    );
+    let inspect_json: Value = serde_json::from_slice(&inspect_out.stdout).unwrap();
+    let inspected_files = inspect_json["files"].as_array().unwrap();
+    assert_eq!(inspected_files.len(), 2);
+
+    // Every discovered file should have 1 conflict hunk (proving decoy was NOT read)
+    for file in inspected_files {
+        assert_eq!(file["hunks"].as_array().unwrap().len(), 1);
+    }
+
+    // 2. Feed inspect paths straight into resolve from the same subdirectory
+    let manifest_files: Vec<Value> = inspected_files
+        .iter()
+        .map(|f| {
+            json!({
+                "path": f["file"],
+                "resolutions": [{
+                    "hunk_id": 0,
+                    "expected_hash": f["hunks"][0]["content_hash"],
+                    "strategy": "left"
+                }]
+            })
+        })
+        .collect();
+    let manifest = json!({"version": 1, "files": manifest_files});
+
+    let resolve_out = weavr_cmd()
+        .args(["resolve", "--format=json", "--resolutions", "-"])
+        .current_dir(&subdir)
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        resolve_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resolve_out.stderr)
+    );
+
+    // Real repo files resolved; decoy file untouched
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("src/a.rs"))
+            .unwrap()
+            .trim(),
+        "fn a() { 1 }"
+    );
+    assert_eq!(
+        std::fs::read_to_string(subdir.join("src/a.rs")).unwrap(),
+        "decoy content\n"
+    );
+}
+
+#[test]
+fn resolve_rejects_aliased_duplicate_paths_in_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_a = dir.path().join("a.rs");
+    std::fs::write(&file_a, RUST_CONFLICT_A).unwrap();
+
+    let manifest = json!({
+        "version": 1,
+        "files": [
+            {"path": "a.rs", "resolutions": [{"hunk_id": 0, "strategy": "left"}]},
+            {"path": "./a.rs", "resolutions": [{"hunk_id": 0, "strategy": "right"}]}
+        ]
+    });
+
+    let output = weavr_cmd()
+        .args(["resolve", "--format=json", "--resolutions", "-"])
+        .current_dir(dir.path())
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    let err_json: Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert!(err_json["error"]
+        .as_str()
+        .unwrap()
+        .contains("duplicate target file"));
+    assert_eq!(std::fs::read_to_string(&file_a).unwrap(), RUST_CONFLICT_A);
+}
+
+#[test]
+fn resolve_partial_rejects_conflict_markers_in_manual_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("multi.rs");
+    let two_hunks = "\
+<<<<<<< HEAD
+a1
+=======
+b1
+>>>>>>> branch
+middle
+<<<<<<< HEAD
+a2
+=======
+b2
+>>>>>>> branch
+";
+    std::fs::write(&file, two_hunks).unwrap();
+
+    // Only resolve hunk 0 (partial), but inject conflict markers into manual content
+    let payload = json!({
+        "resolutions": [{
+            "hunk_id": 0,
+            "strategy": "manual",
+            "content": "<<<<<<< HEAD\nbroken\n=======\nstill broken\n>>>>>>> branch"
+        }]
+    });
+
+    let output = weavr_cmd()
+        .args([
+            "resolve",
+            "--format=json",
+            "--resolutions",
+            "-",
+            file.to_str().unwrap(),
+        ])
+        .write_stdin(payload.to_string())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), two_hunks);
+}
+
+#[test]
+fn resolve_skips_write_when_zero_hunks_resolved() {
+    let dir = tempfile::tempdir().unwrap();
+    let clean_file = dir.path().join("clean.rs");
+    std::fs::write(&clean_file, "fn clean() {}\n").unwrap();
+
+    let manifest = json!({
+        "version": 1,
+        "files": [{"path": clean_file, "resolutions": []}]
+    });
+
+    let output = weavr_cmd()
+        .args(["resolve", "--format=json", "--resolutions", "-"])
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["results"][0]["written"], false);
+    assert_eq!(json["results"][0]["resolved_hunks"], 0);
+}
+
+#[test]
+fn inspect_without_ast_preview_ignores_broken_weavr_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(".weavr.toml"), "not = [valid toml").unwrap();
+    let file = dir.path().join("a.rs");
+    std::fs::write(&file, RUST_CONFLICT_A).unwrap();
+
+    let output = weavr_cmd()
+        .args(["inspect", file.to_str().unwrap()])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["files"][0]["hunks"].as_array().unwrap().len(), 1);
+}

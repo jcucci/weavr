@@ -2,7 +2,7 @@ use crate::{
     ConflictFormat, ConflictHunk, HunkContent, HunkContext, HunkId, HunkState, ParseError,
 };
 
-use super::{ParsedConflict, Segment, DEFAULT_CONTEXT_LINES};
+use super::{fill_after_context, ParsedConflict, Segment};
 
 /// Detected jj diff marker type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,49 +102,14 @@ fn reconstruct_from_diff(diff_lines: &[String]) -> Result<(String, String), Pars
     Ok((base_lines.join("\n"), side_lines.join("\n")))
 }
 
-/// Fills in 'after' context for all hunks using explicit marker line positions.
-///
-/// Unlike `fill_after_context`, this variant takes explicit `<<<<<<<` and `>>>>>>>`
-/// line positions rather than computing them from content start lines, which
-/// doesn't work for diff format since diff lines != reconstructed content lines.
-fn fill_after_context_with_ends(
-    hunks: &mut [ConflictHunk],
-    lines: &[&str],
-    start_lines: &[usize],
-    end_lines: &[usize],
-) {
-    let hunk_count = hunks.len();
-
-    for hunk_index in 0..hunk_count {
-        let end_marker_line = end_lines[hunk_index]; // 1-indexed line of >>>>>>>
-
-        // Collect up to DEFAULT_CONTEXT_LINES after the end marker
-        let after_start = end_marker_line; // 0-indexed start = end_marker_line (1-indexed is line after)
-        let after_end = (after_start + DEFAULT_CONTEXT_LINES).min(lines.len());
-
-        // Use the actual <<<<<<< line of the next conflict for boundary checking
-        let next_conflict_start = if hunk_index + 1 < hunk_count {
-            start_lines[hunk_index + 1] - 1 // Convert 1-indexed to 0-indexed
-        } else {
-            usize::MAX
-        };
-
-        let actual_end = after_end.min(next_conflict_start);
-
-        if after_start < actual_end && after_start < lines.len() {
-            hunks[hunk_index].context.after = lines[after_start..actual_end]
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect();
-        }
-    }
-}
-
 /// Parses jj diff-style conflict markers.
 ///
 /// Supports both mixed format (snapshot + diff) and pure diff format (two diffs).
 #[allow(clippy::too_many_lines)]
-pub(super) fn parse_jj_diff_markers(content: &str) -> Result<ParsedConflict, ParseError> {
+pub(super) fn parse_jj_diff_markers(
+    content: &str,
+    context_lines: usize,
+) -> Result<ParsedConflict, ParseError> {
     let lines: Vec<&str> = content.lines().collect();
     let mut state = JjDiffState::Clean;
     let mut segments: Vec<Segment> = Vec::new();
@@ -158,6 +123,7 @@ pub(super) fn parse_jj_diff_markers(content: &str) -> Result<ParsedConflict, Par
     let mut hunk_start_line: usize = 0;
     let mut section1_content_start: usize = 0;
     let mut section2_content_start: usize = 0;
+    let mut prev_conflict_end: usize = 0;
     let mut hunk_id_counter: u32 = 0;
     let mut section_count: u8 = 0;
     let mut has_snapshot: bool = false;
@@ -241,12 +207,11 @@ pub(super) fn parse_jj_diff_markers(content: &str) -> Result<ParsedConflict, Par
 
             // End marker after second section - complete the hunk
             (Some(JjDiffMarker::End), JjDiffState::InDiffSection(2)) => {
-                let context_start = if hunk_start_line > DEFAULT_CONTEXT_LINES {
-                    hunk_start_line - DEFAULT_CONTEXT_LINES - 1
-                } else {
-                    0
-                };
-                let before: Vec<String> = lines[context_start..hunk_start_line - 1]
+                let hunk_start_idx = hunk_start_line - 1;
+                let context_start = hunk_start_idx
+                    .saturating_sub(context_lines)
+                    .max(prev_conflict_end);
+                let before: Vec<String> = lines[context_start..hunk_start_idx]
                     .iter()
                     .map(|s| (*s).to_string())
                     .collect();
@@ -269,7 +234,8 @@ pub(super) fn parse_jj_diff_markers(content: &str) -> Result<ParsedConflict, Par
                 };
 
                 // Capture the verbatim conflict marker text for partial save
-                let original_text = lines[hunk_start_line - 1..=line_num].join("\n");
+                let original_text = lines[hunk_start_idx..=line_num].join("\n");
+                prev_conflict_end = line_num + 1;
 
                 let hunk = ConflictHunk {
                     id: HunkId(hunk_id_counter),
@@ -361,7 +327,7 @@ pub(super) fn parse_jj_diff_markers(content: &str) -> Result<ParsedConflict, Par
     }
 
     // Fill in 'after' context using explicit end-marker positions
-    fill_after_context_with_ends(&mut hunks, &lines, &start_lines, &end_lines);
+    fill_after_context(&mut hunks, &lines, &start_lines, &end_lines, context_lines);
 
     let format = if hunks.is_empty() {
         None

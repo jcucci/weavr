@@ -2,7 +2,7 @@ use crate::{
     ConflictFormat, ConflictHunk, HunkContent, HunkContext, HunkId, HunkState, ParseError,
 };
 
-use super::{fill_after_context, ParsedConflict, Segment, DEFAULT_CONTEXT_LINES};
+use super::{fill_after_context, ParsedConflict, Segment};
 
 /// Detected jj snapshot marker type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +67,10 @@ fn detect_jj_marker(line: &str) -> Option<JjSnapshotMarker> {
 
 /// Parses jj snapshot-style conflict markers.
 #[allow(clippy::too_many_lines)]
-pub(super) fn parse_jj_snapshot_markers(content: &str) -> Result<ParsedConflict, ParseError> {
+pub(super) fn parse_jj_snapshot_markers(
+    content: &str,
+    context_lines: usize,
+) -> Result<ParsedConflict, ParseError> {
     let lines: Vec<&str> = content.lines().collect();
     let mut state = JjSnapshotState::Clean;
     let mut segments: Vec<Segment> = Vec::new();
@@ -81,8 +84,11 @@ pub(super) fn parse_jj_snapshot_markers(content: &str) -> Result<ParsedConflict,
     let mut hunk_start_line: usize = 0;
     let mut side1_content_start: usize = 0;
     let mut side2_content_start: usize = 0;
+    let mut prev_conflict_end: usize = 0;
     let mut hunk_id_counter: u32 = 0;
     let mut side_count: u32 = 0;
+    let mut start_lines: Vec<usize> = Vec::new();
+    let mut end_lines: Vec<usize> = Vec::new();
 
     for (line_num, line) in lines.iter().enumerate() {
         let one_indexed = line_num + 1;
@@ -154,18 +160,18 @@ pub(super) fn parse_jj_snapshot_markers(content: &str) -> Result<ParsedConflict,
 
             // End marker after side 2 - complete the hunk
             (Some(JjSnapshotMarker::End), JjSnapshotState::InSide2) => {
-                let context_start = if hunk_start_line > DEFAULT_CONTEXT_LINES {
-                    hunk_start_line - DEFAULT_CONTEXT_LINES - 1
-                } else {
-                    0
-                };
-                let before: Vec<String> = lines[context_start..hunk_start_line - 1]
+                let hunk_start_idx = hunk_start_line - 1;
+                let context_start = hunk_start_idx
+                    .saturating_sub(context_lines)
+                    .max(prev_conflict_end);
+                let before: Vec<String> = lines[context_start..hunk_start_idx]
                     .iter()
                     .map(|s| (*s).to_string())
                     .collect();
 
                 // Capture the verbatim conflict marker text for partial save
-                let original_text = lines[hunk_start_line - 1..=line_num].join("\n");
+                let original_text = lines[hunk_start_idx..=line_num].join("\n");
+                prev_conflict_end = line_num + 1;
 
                 let hunk = ConflictHunk {
                     id: HunkId(hunk_id_counter),
@@ -193,6 +199,8 @@ pub(super) fn parse_jj_snapshot_markers(content: &str) -> Result<ParsedConflict,
                 let hunk_index = hunks.len();
                 hunks.push(hunk);
                 segments.push(Segment::Conflict(hunk_index));
+                start_lines.push(hunk_start_line);
+                end_lines.push(one_indexed);
 
                 hunk_id_counter += 1;
                 side1_buffer.clear();
@@ -249,7 +257,7 @@ pub(super) fn parse_jj_snapshot_markers(content: &str) -> Result<ParsedConflict,
     }
 
     // Fill in 'after' context for all hunks
-    fill_after_context(&mut hunks, &lines);
+    fill_after_context(&mut hunks, &lines, &start_lines, &end_lines, context_lines);
 
     let format = if hunks.is_empty() {
         None
