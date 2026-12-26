@@ -78,6 +78,7 @@ impl JjRepo {
     /// Runs a jj command and returns stdout as a string.
     fn run_jj(&self, args: &[&str]) -> Result<String, JjError> {
         let output = Command::new("jj")
+            .args(["--no-pager", "--color=never"])
             .args(args)
             .current_dir(&self.root)
             .output()
