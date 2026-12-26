@@ -13,6 +13,8 @@ enum JjDiffMarker {
     SnapshotSide,
     /// %%%%%%% - Diff section.
     DiffSide,
+    /// \\\\\\\ - Multiline header continuation for a diff section (`jj >= 0.25`).
+    DiffHeaderContinuation,
     /// >>>>>>> - End of conflict.
     End,
 }
@@ -24,10 +26,14 @@ enum JjDiffState {
     Clean,
     /// After <<<<<<< before first section marker.
     AwaitingFirstSection,
-    /// Inside a +++++++ snapshot side.
-    InSnapshotSide,
-    /// Inside a %%%%%%% diff section. `u8` is the section number (1 or 2).
-    InDiffSection(u8),
+    /// Inside section 1: a +++++++ snapshot side.
+    InSection1Snapshot,
+    /// Inside section 1: a %%%%%%% diff section.
+    InSection1Diff,
+    /// Inside section 2: a +++++++ snapshot side (following a section 1 diff).
+    InSection2Snapshot,
+    /// Inside section 2: a %%%%%%% diff section (following section 1 snapshot or diff).
+    InSection2Diff,
 }
 
 /// Detects if a line is a jj diff marker.
@@ -45,6 +51,7 @@ fn detect_jj_diff_marker(line: &str) -> Option<JjDiffMarker> {
         b'<' => JjDiffMarker::Start,
         b'+' => JjDiffMarker::SnapshotSide,
         b'%' => JjDiffMarker::DiffSide,
+        b'\\' => JjDiffMarker::DiffHeaderContinuation,
         b'>' => JjDiffMarker::End,
         _ => return None,
     };
@@ -153,18 +160,25 @@ pub(super) fn parse_jj_diff_markers(
                 )));
             }
 
-            // Snapshot side (+++++++): only valid as first section
+            // Snapshot side (+++++++): valid as section 1, or as section 2 after section 1 diff
             (Some(JjDiffMarker::SnapshotSide), JjDiffState::AwaitingFirstSection) => {
                 section1_content_start = one_indexed + 1;
                 section_count = 1;
                 has_snapshot = true;
-                state = JjDiffState::InSnapshotSide;
+                state = JjDiffState::InSection1Snapshot;
+            }
+
+            (Some(JjDiffMarker::SnapshotSide), JjDiffState::InSection1Diff) => {
+                section_count = 2;
+                has_snapshot = true;
+                section2_content_start = one_indexed + 1;
+                state = JjDiffState::InSection2Snapshot;
             }
 
             // Snapshot side in wrong state
             (
                 Some(JjDiffMarker::SnapshotSide),
-                JjDiffState::InSnapshotSide | JjDiffState::InDiffSection(_),
+                JjDiffState::InSection1Snapshot | JjDiffState::InSection2Snapshot,
             ) => {
                 return Err(ParseError::MalformedContent(
                     "unexpected snapshot marker inside diff conflict".to_string(),
@@ -175,12 +189,12 @@ pub(super) fn parse_jj_diff_markers(
             (Some(JjDiffMarker::DiffSide), JjDiffState::AwaitingFirstSection) => {
                 section1_content_start = one_indexed + 1;
                 section_count = 1;
-                state = JjDiffState::InDiffSection(1);
+                state = JjDiffState::InSection1Diff;
             }
 
             (
                 Some(JjDiffMarker::DiffSide),
-                JjDiffState::InSnapshotSide | JjDiffState::InDiffSection(1),
+                JjDiffState::InSection1Snapshot | JjDiffState::InSection1Diff,
             ) => {
                 section_count += 1;
                 if section_count > 2 {
@@ -189,13 +203,30 @@ pub(super) fn parse_jj_diff_markers(
                     ));
                 }
                 section2_content_start = one_indexed + 1;
-                state = JjDiffState::InDiffSection(2);
+                state = JjDiffState::InSection2Diff;
             }
 
-            (Some(JjDiffMarker::DiffSide), JjDiffState::InDiffSection(2)) => {
+            (
+                Some(JjDiffMarker::DiffSide),
+                JjDiffState::InSection2Diff | JjDiffState::InSection2Snapshot,
+            )
+            | (Some(JjDiffMarker::SnapshotSide), JjDiffState::InSection2Diff) => {
                 return Err(ParseError::MalformedContent(
                     "multi-sided jj conflicts not yet supported".to_string(),
                 ));
+            }
+
+            // Diff header continuation line (`\\\\\\\ to: ...` emitted by jj >= 0.25)
+            (Some(JjDiffMarker::DiffHeaderContinuation), JjDiffState::InSection1Diff)
+                if diff1_buffer.is_empty() =>
+            {
+                section1_content_start = one_indexed + 1;
+            }
+
+            (Some(JjDiffMarker::DiffHeaderContinuation), JjDiffState::InSection2Diff)
+                if diff2_buffer.is_empty() =>
+            {
+                section2_content_start = one_indexed + 1;
             }
 
             // Snapshot/Diff side in clean state
@@ -206,7 +237,10 @@ pub(super) fn parse_jj_diff_markers(
             }
 
             // End marker after second section - complete the hunk
-            (Some(JjDiffMarker::End), JjDiffState::InDiffSection(2)) => {
+            (
+                Some(JjDiffMarker::End),
+                JjDiffState::InSection2Diff | JjDiffState::InSection2Snapshot,
+            ) => {
                 let hunk_start_idx = hunk_start_line - 1;
                 let context_start = hunk_start_idx
                     .saturating_sub(context_lines)
@@ -216,7 +250,12 @@ pub(super) fn parse_jj_diff_markers(
                     .map(|s| (*s).to_string())
                     .collect();
 
-                let (left, right, base) = if has_snapshot {
+                let (left, right, base) = if state == JjDiffState::InSection2Snapshot {
+                    // Mixed format (modern jj default): diff side 1, snapshot side 2
+                    let (base_text, left_text) = reconstruct_from_diff(&diff1_buffer)?;
+                    let right_text = snapshot_buffer.join("\n");
+                    (left_text, right_text, Some(base_text))
+                } else if has_snapshot {
                     // Mixed format: snapshot side 1, diff side 2
                     let left_text = snapshot_buffer.join("\n");
                     let (base_text, right_text) = reconstruct_from_diff(&diff2_buffer)?;
@@ -272,7 +311,7 @@ pub(super) fn parse_jj_diff_markers(
             // End marker with only one section
             (
                 Some(JjDiffMarker::End),
-                JjDiffState::InSnapshotSide | JjDiffState::InDiffSection(1),
+                JjDiffState::InSection1Snapshot | JjDiffState::InSection1Diff,
             ) => {
                 return Err(ParseError::MalformedContent(
                     "conflict has only one section, expected two".to_string(),
@@ -286,31 +325,34 @@ pub(super) fn parse_jj_diff_markers(
                 )));
             }
 
-            // Regular content lines
-            (None, JjDiffState::Clean) => {
+            // Regular content lines (including `\\\\\\\` outside a diff header position)
+            (None | Some(JjDiffMarker::DiffHeaderContinuation), JjDiffState::Clean) => {
                 clean_buffer.push((*line).to_string());
             }
 
-            (None, JjDiffState::AwaitingFirstSection) => {
+            (
+                None | Some(JjDiffMarker::DiffHeaderContinuation),
+                JjDiffState::AwaitingFirstSection,
+            ) => {
                 return Err(ParseError::InvalidMarkers(format!(
                     "unexpected content before first section marker at line {one_indexed}"
                 )));
             }
 
-            (None, JjDiffState::InSnapshotSide) => {
+            (
+                None | Some(JjDiffMarker::DiffHeaderContinuation),
+                JjDiffState::InSection1Snapshot | JjDiffState::InSection2Snapshot,
+            ) => {
                 snapshot_buffer.push((*line).to_string());
             }
 
-            (None, JjDiffState::InDiffSection(1)) => {
+            (None | Some(JjDiffMarker::DiffHeaderContinuation), JjDiffState::InSection1Diff) => {
                 diff1_buffer.push((*line).to_string());
             }
 
-            (None, JjDiffState::InDiffSection(2)) => {
+            (None | Some(JjDiffMarker::DiffHeaderContinuation), JjDiffState::InSection2Diff) => {
                 diff2_buffer.push((*line).to_string());
             }
-
-            // Unreachable but needed for exhaustiveness
-            (None | Some(JjDiffMarker::DiffSide), JjDiffState::InDiffSection(_)) => unreachable!(),
         }
     }
 
@@ -708,5 +750,34 @@ mod tests {
             ">>>>>>> Conflict 1 of 1",
         );
         assert_eq!(result.hunks[0].original_text.as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn parse_jj_diff_modern_diff_first_with_backslash_header() {
+        let content = concat!(
+            "before\n",
+            "<<<<<<< conflict 1 of 1\n",
+            "%%%%%%% diff from: pznvtonk 3d83d86f \"base\"\n",
+            "\\\\\\\\\\\\\\        to: rkoutrlw b6f899d2 \"left\"\n",
+            "-b\n",
+            "+b_left\n",
+            "+++++++ wwoqqklq 05790501 \"right\"\n",
+            "b_right\n",
+            ">>>>>>> conflict 1 of 1 ends\n",
+            "after",
+        );
+
+        let result = parse_conflict_markers(content).unwrap();
+        assert_eq!(result.format, Some(ConflictFormat::JjDiff));
+        assert_eq!(result.hunks.len(), 1);
+        assert_eq!(result.hunks[0].id, HunkId(0));
+        assert_eq!(result.hunks[0].left.text, "b_left");
+        assert_eq!(result.hunks[0].right.text, "b_right");
+        assert_eq!(
+            result.hunks[0].base.as_ref().map(|b| b.text.as_str()),
+            Some("b")
+        );
+        assert_eq!(result.hunks[0].context.before, vec!["before"]);
+        assert_eq!(result.hunks[0].context.after, vec!["after"]);
     }
 }
