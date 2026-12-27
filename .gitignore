@@ -17,6 +17,9 @@ target
 __pycache__/
 *.py[cod]
 
+# Generated A/B/C evaluation telemetry, transcripts, and reports
+evals/results/
+
 # RustRover
 #  JetBrains specific template is maintained in a separate JetBrains.gitignore that can
 #  be found at https://github.com/github/gitignore/blob/main/Global/JetBrains.gitignore

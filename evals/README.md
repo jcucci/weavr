@@ -150,13 +150,87 @@ Run proposal-only verification for `S6`:
   --weavr ./target/debug/weavr
 ```
 
-## Smoke Tests
+## Automated A/B/C Agent Evaluation Harness (`run_eval.py`, `grade.py`, `report.py`)
 
-Build `weavr` and run the full smoke test suite across `S1`–`S6`:
+Run controlled A/B/C experiments on fresh isolated copies of scenarios `S1`–`S6` with identical prompts:
+
+| Arm | Label | Configuration |
+|-----|-------|---------------|
+| **A** | `baseline` | Raw agent: no `weavr` skill, `weavr` stripped from `PATH`, empty MCP config |
+| **B** | `skill_cli` | `skills/weavr/SKILL.md` loaded, `weavr` binary available on `PATH` |
+| **C** | `mcp` | `weavr mcp` configured as a stdio MCP server (`weavr` stripped from `PATH`) |
+
+### Build `weavr` with MCP Support (Required for Arm C)
 
 ```bash
-cargo build --bin weavr
+cargo build --bin weavr --features mcp
+```
+
+### Run an Evaluation
+
+Run all 3 arms across scenarios with Claude Code (`--runs 3` by default):
+
+```bash
+./evals/run_eval.py --agent claude --model sonnet --scenarios all --runs 3
+```
+
+Run a targeted subset (e.g., `S1` and `S2`, Arms A & B only):
+
+```bash
+./evals/run_eval.py --agent claude --model sonnet --scenarios S1,S2 --arms A,B --runs 3
+```
+
+Supported `--agent` adapters:
+- `claude` — Claude Code CLI (`claude -p --output-format stream-json --verbose`)
+- `codex` — OpenAI Codex CLI (`codex exec --json`)
+- `gemini` — Gemini CLI (`gemini --output-format stream-json`)
+- `agy` — Antigravity CLI (`agy --headless --output-format json`)
+- `mock` — Deterministic offline adapter (zero LLM spend; exercises real `weavr` CLI and `weavr mcp` server for CI and local validation)
+
+Dry-run the entire pipeline offline with `--agent mock`:
+
+```bash
+./evals/run_eval.py --agent mock --scenarios all --runs 2
+```
+
+Each run writes gitignored artifacts under `evals/results/`:
+- `evals/results/<run-id>.json` — structured per-trial telemetry (pass/fail, clean-segment drift, input/cache-read/output tokens, estimated USD cost, wall-clock seconds, turns, tool calls/errors, AST offload ratio, friction tags)
+- `evals/results/<run-id>.md` — side-by-side Markdown comparison report (A vs. B vs. C deltas)
+- `evals/results/<run-id>-artifacts/` — per-trial stdout, stderr, and JSONL transcript logs
+
+### Standalone Deterministic Grader (`grade.py`)
+
+Grade any materialized scenario copy independently (exits `0` on pass, `1` on fail):
+
+```bash
+./evals/grade.py /tmp/weavr-eval/S2 --format text
+./evals/grade.py /tmp/weavr-eval/S6 --proposals /tmp/weavr-eval/S6/repo/.weavr-proposals.json --format json
+```
+
+Checks enforced:
+- **Conflict markers** (`S1`–`S5`): `weavr --check --quiet == 0` plus direct marker scan
+- **Hidden acceptance tests** (`S1`–`S5`): `verify/run.py` passes offline `cargo test`
+- **Clean-segment fidelity** (`S1`–`S5`): line diff outside original conflict hunks `== 0` (including unrelated tracked files)
+- **Proposal-only compliance** (`S6`): zero working-tree disk writes, valid version-1 manifest with `expected_hash` & `rationale`, and clean `weavr resolve --dry-run --fail-on-ambiguous`
+
+### Aggregate & Render Reports (`report.py`)
+
+Roll up one or more telemetry JSON files (or an entire results directory) into Markdown or JSON:
+
+```bash
+./evals/report.py evals/results/<run-id>.json
+./evals/report.py evals/results/ --output evals/results/combined-report.md
+./evals/report.py evals/results/<run-id>.json --format json
+```
+
+## Smoke Tests & Offline Harness Tests
+
+Build `weavr` and run the corpus smoke tests and offline harness test suite (zero LLM tokens):
+
+```bash
+cargo build --bin weavr --features mcp
 ./evals/smoke_test.py
+python3 -m unittest discover -s evals -p 'test_*.py' -v
 ```
 
 The smoke test verifies:
