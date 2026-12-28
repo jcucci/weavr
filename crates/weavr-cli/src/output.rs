@@ -116,6 +116,27 @@ pub struct JsonAstPreview {
     pub reason: Option<String>,
 }
 
+/// Enclosing symbol and scope metadata for a conflict hunk.
+#[derive(Debug, Serialize)]
+pub struct JsonEnclosingScope {
+    pub symbol: String,
+    pub signature: String,
+    pub start_line: usize,
+    pub end_line: usize,
+}
+
+#[cfg(feature = "ast")]
+impl From<weavr_ast::EnclosingScope> for JsonEnclosingScope {
+    fn from(scope: weavr_ast::EnclosingScope) -> Self {
+        Self {
+            symbol: scope.symbol,
+            signature: scope.signature,
+            start_line: scope.start_line,
+            end_line: scope.end_line,
+        }
+    }
+}
+
 /// Per-hunk entry in inspect JSON output.
 #[derive(Debug, Serialize)]
 pub struct JsonInspectHunk {
@@ -127,6 +148,8 @@ pub struct JsonInspectHunk {
     pub context: JsonInspectContext,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ast_preview: Option<JsonAstPreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<JsonEnclosingScope>,
 }
 
 /// Context surrounding a conflict hunk.

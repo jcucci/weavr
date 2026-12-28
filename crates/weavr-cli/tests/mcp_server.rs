@@ -756,4 +756,86 @@ mod mcp_enabled {
 
         client.finish();
     }
+
+    #[test]
+    fn mcp_inspect_defaults_to_8_context_lines_and_include_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ledger.rs");
+        std::fs::write(
+            &file,
+            "\
+pub fn calculate_fee(amount: i64) -> i64 {
+    let l1 = 1;
+    let l2 = 2;
+    let l3 = 3;
+    let l4 = 4;
+    let l5 = 5;
+    let l6 = 6;
+    let l7 = 7;
+    let l8 = 8;
+<<<<<<< HEAD
+    amount + l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8
+=======
+    amount * 2 + l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8
+>>>>>>> branch
+}
+",
+        )
+        .unwrap();
+
+        let mut client = McpClient::spawn(dir.path());
+        client.handshake();
+
+        // Calling inspect_conflicts without context_lines or include_scope inherits defaults (8 and true)
+        let inspected = client.call_tool_json(
+            "inspect_conflicts",
+            &json!({ "files": [file.to_str().unwrap()] }),
+        );
+        let hunk = &inspected["files"][0]["hunks"][0];
+        assert_eq!(hunk["context"]["before"].as_array().unwrap().len(), 8);
+        #[cfg(feature = "ast-rust")]
+        {
+            assert_eq!(hunk["scope"]["symbol"], "calculate_fee");
+            assert_eq!(
+                hunk["scope"]["signature"],
+                "pub fn calculate_fee(amount: i64) -> i64"
+            );
+            assert_eq!(hunk["scope"]["start_line"], 1);
+            assert_eq!(hunk["scope"]["end_line"], 15);
+        }
+
+        // Explicitly setting include_scope: false omits scope
+        let without_scope = client.call_tool_json(
+            "inspect_conflicts",
+            &json!({ "files": [file.to_str().unwrap()], "include_scope": false }),
+        );
+        assert!(without_scope["files"][0]["hunks"][0].get("scope").is_none());
+
+        // ast_merge_conflicts (dry_run) also emits scope on remaining_files by default and respects include_scope: false
+        let ast_with_scope = client.call_tool_json(
+            "ast_merge_conflicts",
+            &json!({ "files": [file.to_str().unwrap()], "dry_run": true }),
+        );
+        #[cfg(feature = "ast-rust")]
+        assert_eq!(
+            ast_with_scope["remaining_files"][0]["hunks"][0]["scope"]["symbol"],
+            "calculate_fee"
+        );
+        #[cfg(not(feature = "ast-rust"))]
+        let _ = ast_with_scope;
+
+        let ast_without_scope = client.call_tool_json(
+            "ast_merge_conflicts",
+            &json!({
+                "files": [file.to_str().unwrap()],
+                "dry_run": true,
+                "include_scope": false
+            }),
+        );
+        assert!(ast_without_scope["remaining_files"][0]["hunks"][0]
+            .get("scope")
+            .is_none());
+
+        client.finish();
+    }
 }

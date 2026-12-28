@@ -245,6 +245,7 @@ pub(crate) fn run_headless_targets(
 pub(crate) struct RemainingInspectOptions {
     pub context_lines: usize,
     pub include_ast_preview: bool,
+    pub include_scope: bool,
 }
 
 /// Options for running the compound AST pre-pass + remaining-hunk inspection workflow.
@@ -300,8 +301,7 @@ pub(crate) fn ast_merge_and_inspect(
             &targets,
             &headless,
             options.dry_run,
-            inspect_opts.context_lines,
-            inspect_opts.include_ast_preview,
+            inspect_opts,
             Some(config),
         )?)
     } else {
@@ -358,6 +358,7 @@ mod tests {
                 vcs: VcsChoice::Auto,
                 context_lines: 3,
                 include_ast_preview: false,
+                include_scope: false,
                 apply_ast: false,
                 dry_run: false,
                 auto_stage: false,

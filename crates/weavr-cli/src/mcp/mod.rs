@@ -109,7 +109,7 @@ fn handle_initialize(params: Option<&Value>) -> Value {
             "name": "weavr",
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "Recommended 2-call direct resolution workflow: (1) Call ast_merge_conflicts (defaults: partial=true, inspect_remaining=true, context_lines=8) to auto-discover conflicted files, deterministically merge structural hunks, and immediately receive freshly re-indexed remaining_files with hunk IDs, content_hash values, and context. (2) If remaining_files is non-empty, call apply_resolutions with expected_hash — its response includes remaining_repo_conflicts so no follow-up check_conflicts call is needed. For read-only or proposal-only review without modifying disk, call inspect_conflicts (include_ast_preview=true, context_lines=8) followed by apply_resolutions with proposals_path for human TUI review via `weavr --proposals`. Only call list_conflicts or check_conflicts when you specifically need a standalone file list or marker check."
+        "instructions": "Recommended 2-call direct resolution workflow: (1) Call ast_merge_conflicts (defaults: partial=true, inspect_remaining=true, context_lines=8, include_scope=true) to auto-discover conflicted files, deterministically merge structural hunks, and immediately receive freshly re-indexed remaining_files with hunk IDs, content_hash values, context, and enclosing symbol scope. (2) If remaining_files is non-empty, call apply_resolutions with expected_hash — its response includes remaining_repo_conflicts so no follow-up check_conflicts call is needed. For read-only or proposal-only review without modifying disk, call inspect_conflicts (defaults: context_lines=8, include_scope=true; pass include_ast_preview=true) followed by apply_resolutions with proposals_path for human TUI review via `weavr --proposals`. Only call list_conflicts or check_conflicts when you specifically need a standalone file list or marker check."
     })
 }
 
@@ -357,10 +357,15 @@ mod tests {
         assert_eq!(tools[3]["annotations"]["destructiveHint"], true);
         assert_eq!(tools[3]["annotations"]["idempotentHint"], false);
 
-        // Verify compound ast_merge_conflicts schema defaults
+        // Verify inspect_conflicts and ast_merge_conflicts schema defaults
+        let inspect_props = &tools[1]["inputSchema"]["properties"];
+        assert_eq!(inspect_props["context_lines"]["default"], 8);
+        assert_eq!(inspect_props["include_scope"]["default"], true);
+
         let ast_props = &tools[2]["inputSchema"]["properties"];
         assert_eq!(ast_props["inspect_remaining"]["default"], true);
         assert_eq!(ast_props["context_lines"]["default"], 8);
+        assert_eq!(ast_props["include_scope"]["default"], true);
 
         // Verify apply_resolutions strategy enum matches compiled features
         let strategies: Vec<&str> = tools[3]["inputSchema"]["properties"]["files"]["items"]

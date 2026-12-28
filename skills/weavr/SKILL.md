@@ -12,17 +12,17 @@ Run all commands from the repository root (`command -v weavr` first; if missing,
 ### 1. Discover, AST pre-merge, and inspect remaining hunks (single call)
 
 ```bash
-weavr inspect --apply-ast --no-stage --context-lines 8
+weavr inspect --apply-ast --no-stage --context-lines 8 --include-scope
 ```
 
-This single JSON command auto-discovers conflicted files across Git/`jj`, deterministically merges unambiguous structural hunks (imports, disjoint declarations) while preserving markers for semantic hunks, and returns freshly re-indexed remaining hunks:
+This single JSON command auto-discovers conflicted files across Git/`jj`, deterministically merges unambiguous structural hunks (imports, disjoint declarations) while preserving markers for semantic hunks, and returns freshly re-indexed remaining hunks with enclosing symbol/signature `scope`:
 
 ```json
 {
   "ast_merge": { "results": [{ "path": "src/lib.rs", "hunks_resolved": 1, "unresolved_hunks": [1], "written": true, "hunks": [...] }] },
   "files": [{
     "file": "src/lib.rs", "language": "rust", "format": "git",
-    "hunks": [{ "id": 0, "content_hash": "a1b2c3d4e5f60708", "left": "...", "right": "...", "base": "...", "context": { "before": [], "after": [], "start_line_left": 10, "start_line_right": 10 } }]
+    "hunks": [{ "id": 0, "content_hash": "a1b2c3d4e5f60708", "left": "...", "right": "...", "base": "...", "context": { "before": [], "after": [], "start_line_left": 10, "start_line_right": 10 }, "scope": { "symbol": "foo", "signature": "pub fn foo() -> i32", "start_line": 8, "end_line": 16 } }]
   }]
 }
 ```
@@ -62,7 +62,7 @@ EOF
 ### 1. Read-only inspect (no files modified)
 
 ```bash
-weavr inspect --context-lines 8 --include-ast-preview
+weavr inspect --context-lines 8 --include-ast-preview --include-scope
 ```
 
 Use `"strategy": "ast"` in the manifest for hunks where `ast_preview.available` is `true`, and `"left"`/`"right"`/`"both"`/`"manual"` for the rest.
