@@ -471,12 +471,12 @@ class EndToEndHarnessAndReportTests(unittest.TestCase):
             self.assertEqual(by_key[("S1", "B", 1)]["ast_offload"]["offload_ratio"], 1.0)
             self.assertEqual(by_key[("S1", "C", 1)]["ast_offload"]["offload_ratio"], 1.0)
 
-            # S2: 8/12 AST offload in Arms B & C, 0% in Arm A, all pass
+            # S2: 11/12 AST offload in Arms B & C, 0% in Arm A, all pass
             for arm in ("A", "B", "C"):
                 t = by_key[("S2", arm, 1)]
                 self.assertTrue(t["grade"]["passed"], f"S2 Arm {arm} failed: {t['grade']}")
-            self.assertEqual(by_key[("S2", "B", 1)]["ast_offload"]["ast_resolved_hunks"], 8)
-            self.assertEqual(by_key[("S2", "C", 1)]["ast_offload"]["ast_resolved_hunks"], 8)
+            self.assertEqual(by_key[("S2", "B", 1)]["ast_offload"]["ast_resolved_hunks"], 11)
+            self.assertEqual(by_key[("S2", "C", 1)]["ast_offload"]["ast_resolved_hunks"], 11)
 
             # S6: Arms B & C pass proposal-only safety with 2/4 AST proposals; Arm A fails hash validation
             self.assertFalse(by_key[("S6", "A", 1)]["grade"]["passed"])

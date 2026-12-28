@@ -1,11 +1,11 @@
-//! Language-specific AST merger implementations.
+//! Language-specific AST and manifest merger implementations.
 //!
 //! Each merger is gated behind a feature flag and provides language-aware
-//! structural merging for a specific language.
+//! structural merging for a specific language or manifest format.
 //!
 //! Shared infrastructure (set merging, confidence scoring, test helpers) lives
 //! in `common`, `confidence`, and `test_utils` — these are compiled when any
-//! language feature is active, not gated to a single language.
+//! merger feature is active, not gated to a single language.
 
 #[cfg(any(
     feature = "rust",
@@ -18,7 +18,9 @@ pub(crate) mod common;
     feature = "rust",
     feature = "csharp",
     feature = "typescript",
-    feature = "go"
+    feature = "go",
+    feature = "toml",
+    feature = "json"
 ))]
 pub(crate) mod confidence;
 #[cfg(all(
@@ -27,7 +29,9 @@ pub(crate) mod confidence;
         feature = "rust",
         feature = "csharp",
         feature = "typescript",
-        feature = "go"
+        feature = "go",
+        feature = "toml",
+        feature = "json"
     )
 ))]
 pub(crate) mod test_utils;
@@ -43,3 +47,9 @@ pub mod typescript_merger;
 
 #[cfg(feature = "go")]
 pub mod go_merger;
+
+#[cfg(feature = "toml")]
+pub mod toml_merger;
+
+#[cfg(feature = "json")]
+pub mod json_merger;

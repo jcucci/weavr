@@ -6,12 +6,14 @@ AST merge performs language-aware structural merging, resolving conflicts at the
 
 All AST language mergers (`ast-all`) are enabled by default in `weavr-cli`. You can select a subset for smaller builds with `--no-default-features`:
 
-| Flag | Language | Parser |
-|------|----------|--------|
-| `ast-rust` | Rust | syn |
-| `ast-csharp` | C# | tree-sitter |
-| `ast-typescript` | TypeScript | tree-sitter |
-| `ast-go` | Go | tree-sitter |
+| Flag | Language / Format | Parser |
+|------|-------------------|--------|
+| `ast-rust` | Rust (`.rs`) | `syn` |
+| `ast-csharp` | C# (`.cs`) | `tree-sitter` |
+| `ast-typescript` | TypeScript / TSX (`.ts`, `.tsx`) | `tree-sitter` |
+| `ast-go` | Go (`.go`) | `tree-sitter` |
+| `ast-toml` | TOML manifests & config (`.toml`) | `toml` (pure Rust) |
+| `ast-json` | JSON manifests & config (`.json`, excluding lockfiles) | `serde_json` (pure Rust) |
 | `ast-all` | All of the above *(default)* | — |
 
 ```bash
@@ -97,6 +99,12 @@ weavr merge-driver --strategy ast %O %A %B %L %P
 
 ## Supported merge operations
 
-- **Import deduplication**: Merges import/use statements without duplicates
-- **Declaration reordering**: Handles cases where both sides add declarations in different positions
-- **Non-overlapping edits**: Merges changes to different functions/types in the same file
+- **Import / `use` deduplication**: Merges import/use statements without duplicates (including 3-way deletion tracking)
+- **Disjoint top-level declarations (verbatim formatting)**: Combines disjoint functions, types, and constants while preserving original multi-line formatting and comments
+- **Intra-declaration structural merges**:
+  - Rust: `impl` block methods/consts/types, named `struct` fields (full items and intra-block fragments), `enum` variants (excluding `#[repr(...)]` and explicit discriminants), disjoint `match` arms (excluding wildcards, bindings, guards, and overlapping patterns), and struct literal initializers
+  - C# / Go: class, interface, and struct member additions
+- **Manifest & config key-level merging**:
+  - TOML (`Cargo.toml`, `.weavr.toml`, etc.): 2-way and 3-way recursive table and bare key-value merges (keeping inline table syntax inside existing sections and preserving verbatim formatting on disjoint additions)
+  - JSON (`package.json`, `tsconfig.json`, etc.): 2-way and 3-way recursive object merges and intra-object property fragments (including trailing-comma handling, duplicate-key rejection, and automatic exclusion of lockfiles such as `package-lock.json` and `npm-shrinkwrap.json`)
+- **Strict graceful fallback**: Any conflicting body, scalar/array mismatch, order-sensitive construct, or multi-sided conflict bails out cleanly to text or agent resolution

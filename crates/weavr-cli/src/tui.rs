@@ -409,6 +409,12 @@ pub(crate) fn build_ast_strategy(config: &weavr_ast::AstConfig) -> weavr_ast::As
     #[cfg(feature = "ast-go")]
     mergers.push(Box::new(weavr_ast::mergers::go_merger::GoMerger::new()));
 
+    #[cfg(feature = "ast-toml")]
+    mergers.push(Box::new(weavr_ast::mergers::toml_merger::TomlMerger::new()));
+
+    #[cfg(feature = "ast-json")]
+    mergers.push(Box::new(weavr_ast::mergers::json_merger::JsonMerger::new()));
+
     weavr_ast::AstStrategy::new(mergers, config.clone())
 }
 

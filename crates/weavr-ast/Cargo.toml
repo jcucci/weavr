@@ -19,7 +19,9 @@ rust = ["dep:syn", "dep:quote", "dep:prettyplease", "dep:proc-macro2"]
 csharp = ["dep:tree-sitter", "dep:tree-sitter-c-sharp", "dep:tree-sitter-language"]
 typescript = ["dep:tree-sitter", "dep:tree-sitter-typescript", "dep:tree-sitter-language"]
 go = ["dep:tree-sitter", "dep:tree-sitter-go", "dep:tree-sitter-language"]
-all-languages = ["rust", "csharp", "typescript", "go"]
+toml = ["dep:toml"]
+json = ["dep:serde_json"]
+all-languages = ["rust", "csharp", "typescript", "go", "toml", "json"]
 
 [dependencies]
 weavr-core.workspace = true
@@ -38,3 +40,7 @@ tree-sitter-c-sharp = { workspace = true, optional = true }
 tree-sitter-go = { workspace = true, optional = true }
 tree-sitter-typescript = { workspace = true, optional = true }
 tree-sitter-language = { workspace = true, optional = true }
+
+# Manifest / config structural mergers (feature-gated, zero C dependencies)
+toml = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }

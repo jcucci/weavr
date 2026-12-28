@@ -421,7 +421,7 @@ def build_s4() -> ScenarioSpec:
         expected_files=[
             FileExpectation("src/index.rs", "rust", "jj_diff", 2, 2, 0),
             FileExpectation("src/codec.rs", "rust", "jj_diff", 2, 1, 1),
-            FileExpectation("src/policy.rs", "rust", "jj_snapshot", 3, 1, 2),
+            FileExpectation("src/policy.rs", "rust", "jj_snapshot", 3, 3, 0),
         ],
         jj_snapshot_files=["src/policy.rs"],
         acceptance_tests_rs=ACCEPTANCE_TESTS_RS,

@@ -17,7 +17,9 @@
 //! - `csharp` — C# AST merger (tree-sitter)
 //! - `typescript` — TypeScript AST merger (tree-sitter)
 //! - `go` — Go AST merger (tree-sitter)
-//! - `all-languages` — enables all language mergers
+//! - `toml` — TOML manifest/config structural merger
+//! - `json` — JSON manifest/config structural merger
+//! - `all-languages` — enables all language and manifest mergers
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
