@@ -184,7 +184,7 @@ Supported `--agent` adapters:
 - `claude` — Claude Code CLI (`claude -p --output-format stream-json --verbose`)
 - `codex` — OpenAI Codex CLI (`codex exec --json`)
 - `gemini` — Gemini CLI (`gemini --output-format stream-json`)
-- `agy` — Antigravity CLI (`agy --headless --output-format json`)
+- `agy` — Antigravity CLI (`agy --output-format stream-json -p`, supports Arms A, B, and C via `--add-dir` MCP plugin)
 - `mock` — Deterministic offline adapter (zero LLM spend; exercises real `weavr` CLI and `weavr mcp` server for CI and local validation)
 
 Dry-run the entire pipeline offline with `--agent mock`:
@@ -222,6 +222,8 @@ Roll up one or more telemetry JSON files (or an entire results directory) into M
 ./evals/report.py evals/results/ --output evals/results/combined-report.md
 ./evals/report.py evals/results/<run-id>.json --format json
 ```
+
+Published baseline reports live under `evals/reports/` (see [`evals/reports/v0.1.0-baseline.md`](reports/v0.1.0-baseline.md) and [`docs/benchmarks.md`](../docs/benchmarks.md)).
 
 ## Smoke Tests & Offline Harness Tests
 

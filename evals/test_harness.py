@@ -257,6 +257,13 @@ class IsolationAndParserTests(unittest.TestCase):
             [
                 json.dumps(
                     {
+                        "type": "system",
+                        "subtype": "init",
+                        "model": "claude-sonnet-5-5",
+                    }
+                ),
+                json.dumps(
+                    {
                         "type": "assistant",
                         "message": {
                             "content": [
@@ -341,6 +348,7 @@ class IsolationAndParserTests(unittest.TestCase):
         )
 
         parsed = run_eval.parse_claude_output(stream, "claude-sonnet")
+        self.assertEqual(parsed["resolved_model"], "claude-sonnet-5-5")
         self.assertEqual(parsed["input_tokens"], 1200)
         self.assertEqual(parsed["cache_read_tokens"], 4500)
         self.assertEqual(parsed["cache_creation_tokens"], 300)
@@ -439,6 +447,7 @@ class EndToEndHarnessAndReportTests(unittest.TestCase):
                 weavr_bin=self.weavr_bin,
                 output_dir=out_dir,
                 run_id="test-abc-run",
+                workers=2,
                 generate_report=True,
                 quiet=True,
             )
@@ -566,23 +575,90 @@ class EdgeCaseRegressionTests(unittest.TestCase):
                 run_eval._validate_run_id(bad)
         self.assertEqual(run_eval._validate_run_id("20261227-claude-sonnet"), "20261227-claude-sonnet")
 
-    def test_agy_adapter_rejects_arm_c(self) -> None:
-        adapter = run_eval.AgyAdapter()
-        with tempfile.TemporaryDirectory(prefix="weavr-test-agy-") as tmp:
-            root = Path(tmp)
-            with self.assertRaises(RuntimeError):
-                adapter.run_trial(
-                    arm="C",
-                    prompt="resolve",
-                    repo_dir=root,
-                    meta={"mode": "resolve", "vcs": "git"},
-                    weavr_bin="/usr/bin/weavr",
-                    skill_md="",
-                    model=None,
-                    timeout_seconds=10,
-                    env=os.environ.copy(),
-                    scratch_dir=root,
-                )
+    def test_parse_agy_stream_json_and_mcp_ast_offload(self) -> None:
+        agy_stream = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "event": "init",
+                        "init": {"model": "gemini-4-neon-high", "cwd": "/tmp/repo"},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "step_index": 1,
+                            "state": "DONE",
+                            "step_type": "agent_response",
+                            "usage": {"input_tokens": 12000, "cache_read_tokens": 0, "output_tokens": 200},
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "step_index": 2,
+                            "state": "DONE",
+                            "step_type": "tool",
+                            "tool_name": "call_mcp_tool",
+                            "tool_info": {
+                                "name": "call_mcp_tool",
+                                "parameters": {
+                                    "ServerName": "weavr-eval_weavr",
+                                    "ToolName": "ast_merge_conflicts",
+                                    "Arguments": {"partial": True, "dry_run": False},
+                                },
+                                "output": json.dumps(
+                                    {"results": [{"path": "src/a.rs", "hunks_resolved": 3, "written": True}]}
+                                ),
+                            },
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "step_update",
+                        "step_update": {
+                            "step_index": 3,
+                            "state": "DONE",
+                            "step_type": "agent_response",
+                            "usage": {"input_tokens": 1500, "cache_read_tokens": 11000, "output_tokens": 150},
+                        },
+                    }
+                ),
+                json.dumps(
+                    {
+                        "event": "result",
+                        "result": {
+                            "status": "SUCCESS",
+                            "num_turns": 1,
+                            "usage": {"input_tokens": 13500, "cache_read_tokens": 11000, "output_tokens": 350},
+                        },
+                    }
+                ),
+            ]
+        )
+        parsed = run_eval.parse_agy_output(agy_stream, "gemini-4-neon-high")
+        self.assertEqual(parsed["resolved_model"], "gemini-4-neon-high")
+        self.assertEqual(parsed["input_tokens"], 13500)
+        self.assertEqual(parsed["cache_read_tokens"], 11000)
+        self.assertEqual(parsed["output_tokens"], 350)
+        self.assertEqual(parsed["total_tokens"], 24850)
+        self.assertEqual(parsed["turns"], 2)
+        self.assertEqual(len(parsed["tool_calls"]), 1)
+        self.assertEqual(parsed["tool_calls"][0].name, "mcp__weavr-eval_weavr__ast_merge_conflicts")
+        self.assertFalse(parsed["tool_calls"][0].is_error)
+
+        meta = {
+            "mode": "resolve",
+            "expected": {"total_hunks": 6, "ast_resolvable_hunks": 3},
+            "files": [{"path": "src/a.rs", "expected_hunks": 6}],
+        }
+        offload = run_eval.compute_ast_offload("C", meta, parsed["tool_calls"], {})
+        self.assertEqual(offload["ast_resolved_hunks"], 3)
+        self.assertAlmostEqual(offload["offload_ratio"], 0.5)
 
     def test_compute_ast_offload_caps_per_file_on_retries(self) -> None:
         meta = {
@@ -610,6 +686,71 @@ class EdgeCaseRegressionTests(unittest.TestCase):
         ]
         offload = run_eval.compute_ast_offload("C", meta, tcs, {})
         self.assertEqual(offload["ast_resolved_hunks"], 1)
+
+    def test_extract_friction_flags_arm_b_bash_bypass_without_ast_hunks(self) -> None:
+        meta = {
+            "mode": "resolve",
+            "expected": {"total_hunks": 1, "ast_resolvable_hunks": 0},
+            "files": [{"path": "src/lib.rs"}],
+        }
+        telemetry = run_eval.AgentTelemetry(
+            adapter="claude",
+            model="haiku",
+            command=["claude"],
+            exit_code=0,
+            tool_calls=[
+                run_eval.ToolCallRecord(name="Bash", arguments={"command": "sed -i 's/a/b/' src/lib.rs"})
+            ],
+        )
+        grade_result = {
+            "passed": True,
+            "markers_clean": True,
+            "acceptance_passed": True,
+            "clean_segments_preserved": True,
+            "unintended_edit_lines": 0,
+        }
+        ast_offload = {"total_hunks": 1, "expected_ast_hunks": 0, "ast_resolved_hunks": 0, "llm_resolved_hunks": 1, "offload_ratio": 0.0}
+        friction = run_eval.extract_friction("B", meta, telemetry, grade_result, ast_offload, {})
+        self.assertIn("skipped_skill_step", friction["tags"])
+
+    def test_extract_friction_does_not_false_positive_stale_hash_on_unrelated_error(self) -> None:
+        meta = {
+            "mode": "resolve",
+            "expected": {"total_hunks": 1, "ast_resolvable_hunks": 1},
+            "files": [{"path": "src/lib.rs"}],
+        }
+        telemetry = run_eval.AgentTelemetry(
+            adapter="claude",
+            model="sonnet",
+            command=["claude"],
+            exit_code=0,
+            tool_calls=[
+                run_eval.ToolCallRecord(
+                    name="Bash",
+                    arguments={"command": "weavr --headless --strategy=ast --partial --format=json"},
+                    output='{"results":[{"path":"src/lib.rs","hunks_resolved":1,"hunks":[{"hunk_id":0,"strategy":"ast_merged"}]}]}',
+                    is_error=False,
+                ),
+                run_eval.ToolCallRecord(
+                    name="Bash",
+                    arguments={"command": "ls tests"},
+                    output="Exit code 2: ls: cannot access 'tests': No such file or directory",
+                    is_error=True,
+                ),
+            ],
+        )
+        grade_result = {
+            "passed": True,
+            "markers_clean": True,
+            "acceptance_passed": True,
+            "clean_segments_preserved": True,
+            "unintended_edit_lines": 0,
+            "stale_hash_detected": False,
+        }
+        ast_offload = {"total_hunks": 1, "expected_ast_hunks": 1, "ast_resolved_hunks": 1, "llm_resolved_hunks": 0, "offload_ratio": 1.0}
+        friction = run_eval.extract_friction("B", meta, telemetry, grade_result, ast_offload, {})
+        self.assertIn("tool_call_error", friction["tags"])
+        self.assertNotIn("stale_hash_or_hunk_id", friction["tags"])
 
     def test_missing_pricing_file_exits_2_cleanly(self) -> None:
         proc = subprocess.run(

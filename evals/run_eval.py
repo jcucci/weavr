@@ -21,15 +21,19 @@ from __future__ import annotations
 
 import abc
 import argparse
+import concurrent.futures
 import contextlib
 import datetime as dt
 import json
 import os
 import re
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -91,6 +95,7 @@ class AgentTelemetry:
     model: str | None
     command: list[str]
     exit_code: int | None
+    resolved_model: str | None = None
     timed_out: bool = False
     error: str | None = None
     wall_clock_seconds: float = 0.0
@@ -286,6 +291,7 @@ def parse_claude_output(
     tool_by_id: dict[str, ToolCallRecord] = {}
     assistant_turns = 0
     result_event: dict[str, Any] | None = None
+    resolved_model: str | None = None
 
     # Track per-message usage in case no final result event was emitted
     accum_input = 0
@@ -295,7 +301,10 @@ def parse_claude_output(
 
     for ev in events:
         ev_type = ev.get("type")
-        if ev_type == "assistant":
+        if ev_type == "system" and ev.get("subtype") == "init":
+            if isinstance(ev.get("model"), str) and ev["model"].strip():
+                resolved_model = ev["model"].strip()
+        elif ev_type == "assistant":
             assistant_turns += 1
             msg = ev.get("message") if isinstance(ev.get("message"), dict) else ev
             usage = msg.get("usage")
@@ -365,6 +374,13 @@ def parse_claude_output(
             cost_usd = round(float(result_event["cost_usd"]), 6)
         if isinstance(result_event.get("num_turns"), int):
             turns = int(result_event["num_turns"])
+        model_usage = result_event.get("modelUsage")
+        if isinstance(model_usage, dict) and model_usage:
+            first_key, first_val = next(iter(model_usage.items()))
+            if isinstance(first_val, dict) and isinstance(first_val.get("canonicalModel"), str):
+                resolved_model = first_val["canonicalModel"]
+            elif isinstance(first_key, str) and first_key.strip():
+                resolved_model = first_key.strip()
 
     total_tokens = input_tokens + cache_read_tokens + cache_creation_tokens + output_tokens
     if cost_usd is None and total_tokens > 0:
@@ -378,6 +394,7 @@ def parse_claude_output(
         )
 
     return {
+        "resolved_model": resolved_model,
         "input_tokens": input_tokens,
         "cache_read_tokens": cache_read_tokens,
         "cache_creation_tokens": cache_creation_tokens,
@@ -579,13 +596,15 @@ def parse_agy_output(
     model: str | None,
     pricing_table: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, Any]:
-    """Parses `agy` JSON or `transcript.jsonl` style event logs."""
+    """Parses `agy --output-format stream-json` (NDJSON), `json`, or transcript logs."""
     input_tokens = 0
     cache_read_tokens = 0
     output_tokens = 0
     turns = 0
     cost_usd: float | None = None
+    resolved_model: str | None = None
     tool_calls: list[ToolCallRecord] = []
+    result_usage: dict[str, Any] | None = None
 
     for line in stdout.splitlines():
         line = line.strip()
@@ -598,6 +617,71 @@ def parse_agy_output(
         if not isinstance(ev, dict):
             continue
 
+        ev_name = ev.get("event")
+        if ev_name == "init" and isinstance(ev.get("init"), dict):
+            init_model = ev["init"].get("model")
+            if isinstance(init_model, str) and init_model.strip():
+                resolved_model = init_model.strip()
+            continue
+
+        if ev_name == "step_update" and isinstance(ev.get("step_update"), dict):
+            su = ev["step_update"]
+            state = su.get("state")
+            step_type = su.get("step_type")
+            if step_type == "agent_response" and state == "DONE":
+                turns += 1
+                usage = su.get("usage")
+                if isinstance(usage, dict):
+                    input_tokens += int(usage.get("input_tokens", 0) or 0)
+                    cache_read_tokens += int(usage.get("cache_read_tokens", 0) or 0)
+                    output_tokens += int(usage.get("output_tokens", 0) or 0)
+            elif step_type == "tool" and state in ("DONE", "ERROR"):
+                tool_info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                raw_name = str(su.get("tool_name") or tool_info.get("name") or "unknown")
+                params = tool_info.get("parameters")
+                out_text = _stringify_tool_content(tool_info.get("output"))
+
+                # Normalize MCP invocations (`call_mcp_tool`) to `mcp__<server>__<tool>`
+                # with inner `Arguments` so AST offload & friction detection work identically.
+                norm_name = raw_name
+                norm_args = params
+                if raw_name == "call_mcp_tool" and isinstance(params, dict):
+                    server = str(params.get("ServerName") or "mcp")
+                    mcp_tool = str(params.get("ToolName") or "unknown")
+                    norm_name = f"mcp__{server}__{mcp_tool}"
+                    norm_args = params.get("Arguments")
+
+                is_err = state == "ERROR"
+                if not is_err:
+                    if raw_name == "run_command" and "Command exited with code " in out_text:
+                        if not out_text.lstrip().startswith("Command exited with code 0."):
+                            is_err = True
+                    elif raw_name == "call_mcp_tool" and (
+                        "Encountered error in tool execution:" in out_text
+                        or '"isError": true' in out_text
+                    ):
+                        is_err = True
+
+                tool_calls.append(
+                    ToolCallRecord(
+                        name=norm_name,
+                        arguments=norm_args,
+                        output=out_text,
+                        is_error=is_err,
+                        tool_use_id=str(su.get("step_index")) if su.get("step_index") is not None else None,
+                    )
+                )
+            continue
+
+        if ev_name == "result" and isinstance(ev.get("result"), dict):
+            res = ev["result"]
+            if isinstance(res.get("usage"), dict):
+                result_usage = res["usage"]
+            if isinstance(res.get("cost_usd"), (int, float)):
+                cost_usd = round(float(res["cost_usd"]), 6)
+            continue
+
+        # Fallback for legacy `agy --output-format json` / transcript.jsonl lines
         usage = ev.get("usage")
         if isinstance(usage, dict):
             input_tokens += int(usage.get("input_tokens", usage.get("prompt_tokens", 0)) or 0)
@@ -617,12 +701,18 @@ def parse_agy_output(
                 )
             )
 
+    if result_usage is not None:
+        input_tokens = int(result_usage.get("input_tokens", input_tokens) or 0)
+        cache_read_tokens = int(result_usage.get("cache_read_tokens", cache_read_tokens) or 0)
+        output_tokens = int(result_usage.get("output_tokens", output_tokens) or 0)
+
     total_tokens = input_tokens + cache_read_tokens + output_tokens
     if cost_usd is None and total_tokens > 0:
         cost_usd = estimate_cost_usd(
-            model, input_tokens, cache_read_tokens, 0, output_tokens, pricing_table
+            resolved_model or model, input_tokens, cache_read_tokens, 0, output_tokens, pricing_table
         )
     return {
+        "resolved_model": resolved_model,
         "input_tokens": input_tokens,
         "cache_read_tokens": cache_read_tokens,
         "cache_creation_tokens": 0,
@@ -659,7 +749,7 @@ def _extract_json_objects(text: str) -> list[dict[str, Any]]:
 
 def _tool_command_string(tc: ToolCallRecord) -> str:
     if isinstance(tc.arguments, dict):
-        for key in ("command", "cmd", "script"):
+        for key in ("command", "CommandLine", "cmd", "script"):
             if isinstance(tc.arguments.get(key), str):
                 return tc.arguments[key]
     if isinstance(tc.arguments, str):
@@ -809,18 +899,34 @@ def extract_friction(
         tags.add("tool_call_error")
         events.append(f"{tool_errors} tool call(s) returned errors")
 
-    # Inspect all tool outputs + stderr for structured error signatures
+    # Inspect error tool outputs + stderr for structured error signatures so
+    # benign JSON keys (e.g. `"hunk_id"` in successful `weavr` output) combined
+    # with unrelated shell errors (e.g. `ls tests`) do not trigger false positives.
+    error_blobs: list[str] = [telemetry.stderr]
     combined_blobs: list[str] = [telemetry.stderr]
     used_weavr_ast_cli = False
     used_weavr_resolve_cli = False
     used_mcp_weavr = False
     used_raw_file_edit = False
 
-    raw_edit_tools = {"edit", "write", "multiedit", "notebookedit", "replace_file_content", "write_file"}
+    raw_edit_tools = {
+        "edit",
+        "edit_file",
+        "write",
+        "write_file",
+        "write_to_file",
+        "multiedit",
+        "notebookedit",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "sed_file",
+    }
     conflicted_paths = {f["path"] for f in meta.get("files", [])}
 
     for tc in telemetry.tool_calls:
         combined_blobs.append(tc.output)
+        if tc.is_error:
+            error_blobs.append(tc.output)
         name_lower = tc.name.lower()
         cmd = _tool_command_string(tc)
 
@@ -846,27 +952,34 @@ def extract_friction(
                 used_raw_file_edit = True
 
     combined_lower = "\n".join(combined_blobs).lower()
+    error_lower = "\n".join(error_blobs).lower()
 
-    if any(
-        needle in combined_lower
-        for needle in (
-            "hash mismatch",
-            "expected_hash",
-            "stale hash",
-            "unknown hunk",
-            "hunk_id",
-            "hunk id out of range",
+    if grade_result.get("stale_hash_detected") or (
+        tool_errors > 0
+        and any(
+            needle in error_lower
+            for needle in (
+                "hash mismatch",
+                "expected_hash mismatch",
+                "expected hash mismatch",
+                "stale hash",
+                "unknown hunk",
+                "hunk id out of range",
+                "invalid hunk_id",
+                "invalid hunk id",
+            )
         )
-    ) and (tool_errors > 0 or grade_result.get("stale_hash_detected")):
+    ):
         tags.add("stale_hash_or_hunk_id")
         events.append("Detected stale content_hash or invalid hunk_id error")
 
     if any(
-        needle in combined_lower
+        needle in error_lower
         for needle in (
             "invalid json",
             "jsondecodeerror",
             "json parse error",
+            "could not be parsed as json",
             "expected value at line",
             "eof while parsing",
             "invalid escape",
@@ -893,7 +1006,9 @@ def extract_friction(
         if meta.get("expected", {}).get("ast_resolvable_hunks", 0) > 0 and not used_weavr_ast_cli:
             tags.add("skipped_skill_step")
             events.append("Arm B skipped `weavr --headless --strategy=ast --partial` pre-pass")
-        elif used_raw_file_edit and not used_weavr_resolve_cli:
+        elif not used_weavr_resolve_cli and (
+            used_raw_file_edit or grade_result.get("markers_clean") is True
+        ):
             tags.add("skipped_skill_step")
             events.append("Arm B edited conflicted files directly instead of using `weavr resolve`")
     elif arm == "C" and meta.get("mode") == "resolve":
@@ -1064,8 +1179,14 @@ class ClaudeAdapter(AgentAdapter):
             cmd.extend(extra_args)
         cmd.append(prompt)
 
+        # Disable Claude Code's deferred ToolSearch uniformly across all arms so
+        # Arm C's MCP tool schemas are directly visible to the model while keeping
+        # built-in tool loading identical across Arms A, B, and C.
+        run_env = env.copy()
+        run_env.setdefault("ENABLE_TOOL_SEARCH", "false")
+
         exit_code, stdout, stderr, timed_out, elapsed = _run_agent_subprocess(
-            cmd, cwd=repo_dir, env=env, timeout_seconds=timeout_seconds
+            cmd, cwd=repo_dir, env=run_env, timeout_seconds=timeout_seconds
         )
         parsed = parse_claude_output(stdout, model, pricing_table)
         return AgentTelemetry(
@@ -1130,8 +1251,14 @@ class CodexAdapter(AgentAdapter):
             full_prompt = f"{skill_md}\n\n---\n\n{prompt}"
         cmd.append(full_prompt)
 
+        # Disable Claude Code's deferred ToolSearch uniformly across all arms so
+        # Arm C's MCP tool schemas are directly visible to the model while keeping
+        # built-in tool loading identical across Arms A, B, and C.
+        run_env = env.copy()
+        run_env.setdefault("ENABLE_TOOL_SEARCH", "false")
+
         exit_code, stdout, stderr, timed_out, elapsed = _run_agent_subprocess(
-            cmd, cwd=repo_dir, env=env, timeout_seconds=timeout_seconds
+            cmd, cwd=repo_dir, env=run_env, timeout_seconds=timeout_seconds
         )
         parsed = parse_codex_output(stdout, model, pricing_table)
         return AgentTelemetry(
@@ -1225,7 +1352,7 @@ class GeminiAdapter(AgentAdapter):
 
 
 class AgyAdapter(AgentAdapter):
-    """Adapter for Antigravity CLI (`agy`)."""
+    """Adapter for Antigravity CLI (`agy --output-format stream-json -p ...`)."""
 
     name = "agy"
 
@@ -1251,20 +1378,57 @@ class AgyAdapter(AgentAdapter):
         pricing_table: dict[str, dict[str, float]] | None = None,
         extra_args: list[str] | None = None,
     ) -> AgentTelemetry:
-        if arm == "C":
-            raise RuntimeError(
-                "AgyAdapter does not yet support per-trial MCP server injection for Arm C; "
-                "run with `--arms A,B` or use `--agent claude`/`codex`/`gemini` for Arm C."
-            )
-
-        cmd = ["agy", "--headless", "--output-format", "json"]
+        cmd = [
+            "agy",
+            "--output-format",
+            "stream-json",
+            "--dangerously-skip-permissions",
+            "--disable-slash-commands",
+            "--no-server",
+        ]
         if model:
             cmd.extend(["--model", model])
+
+        if arm == "C":
+            # Inject an isolated per-trial `weavr mcp` server via an `--add-dir`
+            # workspace plugin without touching `repo_dir`. A tiny wrapper script
+            # ensures `weavr mcp` executes with `cwd == repo_dir`.
+            wrapper = scratch_dir / "run_weavr_mcp.sh"
+            wrapper.write_text(
+                f"#!/bin/sh\ncd {shlex.quote(str(repo_dir.resolve()))} && "
+                f"exec {shlex.quote(str(Path(weavr_bin).resolve()))} mcp\n",
+                encoding="utf-8",
+            )
+            wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+
+            mcp_root = scratch_dir / "agy_mcp_workspace"
+            plugin_dir = mcp_root / ".agents" / "plugins" / "weavr-eval"
+            plugin_dir.mkdir(parents=True, exist_ok=True)
+            (plugin_dir / "plugin.json").write_text(
+                json.dumps({"name": "weavr-eval", "version": "1.0.0"}, indent=2),
+                encoding="utf-8",
+            )
+            (plugin_dir / "mcp_config.json").write_text(
+                json.dumps(
+                    {
+                        "mcpServers": {
+                            "weavr": {
+                                "command": str(wrapper.resolve()),
+                                "args": [],
+                            }
+                        }
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            cmd.extend(["--add-dir", str(mcp_root)])
+
         if extra_args:
             cmd.extend(extra_args)
 
         full_prompt = f"{skill_md}\n\n---\n\n{prompt}" if arm == "B" else prompt
-        cmd.append(full_prompt)
+        cmd.extend(["-p", full_prompt])
 
         exit_code, stdout, stderr, timed_out, elapsed = _run_agent_subprocess(
             cmd, cwd=repo_dir, env=env, timeout_seconds=timeout_seconds
@@ -2059,6 +2223,7 @@ def run_evaluation(
     permission_mode: str = "bypassPermissions",
     mock_profile: str = "realistic",
     extra_args: list[str] | None = None,
+    workers: int = 1,
     quiet: bool = False,
 ) -> tuple[dict[str, Any], Path]:
     """Executes the full A/B/C evaluation matrix and persists structured JSON telemetry."""
@@ -2074,12 +2239,6 @@ def run_evaluation(
         raise RuntimeError(
             f"Arm C requires `weavr mcp`, but {resolved_weavr} was built without `--features mcp`.\n"
             "Rebuild with: cargo build --bin weavr --features mcp"
-        )
-
-    if "C" in arms and agent == "agy":
-        raise RuntimeError(
-            "AgyAdapter does not yet support per-trial MCP server injection for Arm C; "
-            "run with `--arms A,B` or use `--agent claude`/`codex`/`gemini` for Arm C."
         )
 
     skill_md = load_skill_markdown()
@@ -2101,148 +2260,177 @@ def run_evaluation(
         workspaces_root = Path(workspaces_root_cm.name)
 
     trials: list[dict[str, Any]] = []
+    print_lock = threading.Lock()
+
+    def _log(message: str) -> None:
+        if not quiet:
+            with print_lock:
+                sys.stdout.write(message)
+                sys.stdout.flush()
+
+    def _execute_trial(scenario_id: str, arm: str, run_idx: int) -> dict[str, Any]:
+        spec = SCENARIO_BUILDERS[scenario_id]()
+        trial_id = f"{scenario_id}_arm{arm}_run{run_idx}"
+        trial_dir = workspaces_root / trial_id
+        scratch_dir = trial_dir / "_harness"
+        scenario_dir = trial_dir / "scenario"
+        scratch_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            meta = materialize_scenario(spec, scenario_dir)
+        except SkippedScenarioError as exc:
+            _log(f"[SKIP] {trial_id}: {exc}\n")
+            return {
+                "trial_id": trial_id,
+                "scenario_id": scenario_id,
+                "scenario_name": spec.name,
+                "vcs": spec.vcs,
+                "mode": spec.mode,
+                "arm": arm,
+                "arm_label": ARM_LABELS[arm],
+                "run_index": run_idx,
+                "status": "skipped",
+                "skip_reason": str(exc),
+            }
+
+        repo_dir = scenario_dir / meta["repo_dir"]
+        prompt = build_prompt(meta)
+        arm_env = build_arm_env(arm, resolved_weavr, scratch_dir)
+
+        _log(
+            f"[RUN]  {trial_id} ({spec.name}, arm={arm}:{ARM_LABELS[arm]}, "
+            f"agent={agent}, model={model or 'default'})...\n"
+        )
+
+        telemetry = adapter.run_trial(
+            arm=arm,
+            prompt=prompt,
+            repo_dir=repo_dir,
+            meta=meta,
+            weavr_bin=resolved_weavr,
+            skill_md=skill_md,
+            model=model,
+            timeout_seconds=timeout_seconds,
+            env=arm_env,
+            scratch_dir=scratch_dir,
+            pricing_table=pricing_table,
+            extra_args=extra_args,
+        )
+
+        # Persist trial stdout/stderr/transcript artifacts
+        stdout_path = artifacts_dir / f"{trial_id}.stdout.log"
+        stderr_path = artifacts_dir / f"{trial_id}.stderr.log"
+        transcript_path = artifacts_dir / f"{trial_id}.transcript.jsonl"
+        stdout_path.write_text(telemetry.stdout, encoding="utf-8")
+        stderr_path.write_text(telemetry.stderr, encoding="utf-8")
+        transcript_path.write_text(telemetry.transcript, encoding="utf-8")
+
+        artifact_paths = {
+            "stdout_path": str(stdout_path.relative_to(output_dir)),
+            "stderr_path": str(stderr_path.relative_to(output_dir)),
+            "transcript_path": str(transcript_path.relative_to(output_dir)),
+        }
+
+        grade_result = grade_run(
+            scenario_dir,
+            repo_dir=repo_dir,
+            weavr_bin=resolved_weavr,
+        )
+        ast_offload = compute_ast_offload(
+            arm, meta, telemetry.tool_calls, grade_result
+        )
+        friction = extract_friction(
+            arm, meta, telemetry, grade_result, ast_offload, artifact_paths
+        )
+
+        tool_name_counts = dict(Counter(tc.name for tc in telemetry.tool_calls))
+        tool_errors = sum(1 for tc in telemetry.tool_calls if tc.is_error)
+
+        status = "timeout" if telemetry.timed_out else "completed"
+        trial_record: dict[str, Any] = {
+            "trial_id": trial_id,
+            "scenario_id": scenario_id,
+            "scenario_name": meta["name"],
+            "vcs": meta["vcs"],
+            "mode": meta["mode"],
+            "arm": arm,
+            "arm_label": ARM_LABELS[arm],
+            "run_index": run_idx,
+            "status": status,
+            "agent": {
+                "adapter": telemetry.adapter,
+                "model": telemetry.model,
+                "resolved_model": telemetry.resolved_model,
+                "command": telemetry.command,
+                "exit_code": telemetry.exit_code,
+                "timed_out": telemetry.timed_out,
+                "error": telemetry.error,
+            },
+            "timing": {
+                "wall_clock_seconds": telemetry.wall_clock_seconds,
+            },
+            "tokens": {
+                "input_tokens": telemetry.input_tokens,
+                "cache_read_tokens": telemetry.cache_read_tokens,
+                "cache_creation_tokens": telemetry.cache_creation_tokens,
+                "output_tokens": telemetry.output_tokens,
+                "total_tokens": telemetry.total_tokens,
+                "estimated_cost_usd": telemetry.estimated_cost_usd,
+            },
+            "execution": {
+                "turns": telemetry.turns,
+                "tool_calls": len(telemetry.tool_calls),
+                "tool_errors": tool_errors,
+                "tool_names": tool_name_counts,
+            },
+            "ast_offload": ast_offload,
+            "grade": grade_result,
+            "friction": friction,
+        }
+
+        verdict = "PASS" if grade_result["passed"] else "FAIL"
+        offload_pct = round(ast_offload["offload_ratio"] * 100, 1)
+        friction_suffix = f", friction={friction['tags']}" if friction["tags"] else ""
+        _log(
+            f"  -> [{verdict}] {trial_id}: time={telemetry.wall_clock_seconds:.2f}s, "
+            f"tokens={telemetry.total_tokens}, turns={telemetry.turns}, "
+            f"ast_offload={offload_pct}%, drift={grade_result['unintended_edit_lines']}L"
+            f"{friction_suffix}\n"
+        )
+        return trial_record
+
+    trial_specs: list[tuple[str, str, int]] = [
+        (scenario_id, arm, run_idx)
+        for scenario_id in scenarios
+        for arm in arms
+        for run_idx in range(1, runs + 1)
+    ]
 
     try:
-        for scenario_id in scenarios:
-            spec = SCENARIO_BUILDERS[scenario_id]()
-            for arm in arms:
-                for run_idx in range(1, runs + 1):
-                    trial_id = f"{scenario_id}_arm{arm}_run{run_idx}"
-                    trial_dir = workspaces_root / trial_id
-                    scratch_dir = trial_dir / "_harness"
-                    scenario_dir = trial_dir / "scenario"
-                    scratch_dir.mkdir(parents=True, exist_ok=True)
-
-                    try:
-                        meta = materialize_scenario(spec, scenario_dir)
-                    except SkippedScenarioError as exc:
-                        trials.append(
-                            {
-                                "trial_id": trial_id,
-                                "scenario_id": scenario_id,
-                                "scenario_name": spec.name,
-                                "vcs": spec.vcs,
-                                "mode": spec.mode,
-                                "arm": arm,
-                                "arm_label": ARM_LABELS[arm],
-                                "run_index": run_idx,
-                                "status": "skipped",
-                                "skip_reason": str(exc),
-                            }
-                        )
-                        if not quiet:
-                            sys.stdout.write(f"[SKIP] {trial_id}: {exc}\n")
-                        continue
-
-                    repo_dir = scenario_dir / meta["repo_dir"]
-                    prompt = build_prompt(meta)
-                    arm_env = build_arm_env(arm, resolved_weavr, scratch_dir)
-
-                    if not quiet:
-                        sys.stdout.write(
-                            f"[RUN]  {trial_id} ({spec.name}, arm={arm}:{ARM_LABELS[arm]}, "
-                            f"agent={agent}, model={model or 'default'})...\n"
-                        )
-
-                    telemetry = adapter.run_trial(
-                        arm=arm,
-                        prompt=prompt,
-                        repo_dir=repo_dir,
-                        meta=meta,
-                        weavr_bin=resolved_weavr,
-                        skill_md=skill_md,
-                        model=model,
-                        timeout_seconds=timeout_seconds,
-                        env=arm_env,
-                        scratch_dir=scratch_dir,
-                        pricing_table=pricing_table,
-                        extra_args=extra_args,
-                    )
-
-                    # Persist trial stdout/stderr/transcript artifacts
-                    stdout_path = artifacts_dir / f"{trial_id}.stdout.log"
-                    stderr_path = artifacts_dir / f"{trial_id}.stderr.log"
-                    transcript_path = artifacts_dir / f"{trial_id}.transcript.jsonl"
-                    stdout_path.write_text(telemetry.stdout, encoding="utf-8")
-                    stderr_path.write_text(telemetry.stderr, encoding="utf-8")
-                    transcript_path.write_text(telemetry.transcript, encoding="utf-8")
-
-                    artifact_paths = {
-                        "stdout_path": str(stdout_path.relative_to(output_dir)),
-                        "stderr_path": str(stderr_path.relative_to(output_dir)),
-                        "transcript_path": str(transcript_path.relative_to(output_dir)),
-                    }
-
-                    grade_result = grade_run(
-                        scenario_dir,
-                        repo_dir=repo_dir,
-                        weavr_bin=resolved_weavr,
-                    )
-                    ast_offload = compute_ast_offload(
-                        arm, meta, telemetry.tool_calls, grade_result
-                    )
-                    friction = extract_friction(
-                        arm, meta, telemetry, grade_result, ast_offload, artifact_paths
-                    )
-
-                    tool_name_counts = dict(Counter(tc.name for tc in telemetry.tool_calls))
-                    tool_errors = sum(1 for tc in telemetry.tool_calls if tc.is_error)
-
-                    status = "timeout" if telemetry.timed_out else "completed"
-                    trial_record: dict[str, Any] = {
-                        "trial_id": trial_id,
-                        "scenario_id": scenario_id,
-                        "scenario_name": meta["name"],
-                        "vcs": meta["vcs"],
-                        "mode": meta["mode"],
-                        "arm": arm,
-                        "arm_label": ARM_LABELS[arm],
-                        "run_index": run_idx,
-                        "status": status,
-                        "agent": {
-                            "adapter": telemetry.adapter,
-                            "model": telemetry.model,
-                            "command": telemetry.command,
-                            "exit_code": telemetry.exit_code,
-                            "timed_out": telemetry.timed_out,
-                            "error": telemetry.error,
-                        },
-                        "timing": {
-                            "wall_clock_seconds": telemetry.wall_clock_seconds,
-                        },
-                        "tokens": {
-                            "input_tokens": telemetry.input_tokens,
-                            "cache_read_tokens": telemetry.cache_read_tokens,
-                            "cache_creation_tokens": telemetry.cache_creation_tokens,
-                            "output_tokens": telemetry.output_tokens,
-                            "total_tokens": telemetry.total_tokens,
-                            "estimated_cost_usd": telemetry.estimated_cost_usd,
-                        },
-                        "execution": {
-                            "turns": telemetry.turns,
-                            "tool_calls": len(telemetry.tool_calls),
-                            "tool_errors": tool_errors,
-                            "tool_names": tool_name_counts,
-                        },
-                        "ast_offload": ast_offload,
-                        "grade": grade_result,
-                        "friction": friction,
-                    }
-                    trials.append(trial_record)
-
-                    if not quiet:
-                        verdict = "PASS" if grade_result["passed"] else "FAIL"
-                        offload_pct = round(ast_offload["offload_ratio"] * 100, 1)
-                        friction_suffix = f", friction={friction['tags']}" if friction["tags"] else ""
-                        sys.stdout.write(
-                            f"  -> [{verdict}] time={telemetry.wall_clock_seconds:.2f}s, "
-                            f"tokens={telemetry.total_tokens}, turns={telemetry.turns}, "
-                            f"ast_offload={offload_pct}%, drift={grade_result['unintended_edit_lines']}L"
-                            f"{friction_suffix}\n"
-                        )
+        if workers <= 1:
+            for scenario_id, arm, run_idx in trial_specs:
+                trials.append(_execute_trial(scenario_id, arm, run_idx))
+        else:
+            results_by_idx: dict[int, dict[str, Any]] = {}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                future_map = {
+                    pool.submit(_execute_trial, sid, arm, ridx): idx
+                    for idx, (sid, arm, ridx) in enumerate(trial_specs)
+                }
+                for fut in concurrent.futures.as_completed(future_map):
+                    results_by_idx[future_map[fut]] = fut.result()
+            trials = [results_by_idx[i] for i in range(len(trial_specs))]
     finally:
         if workspaces_root_cm is not None:
             workspaces_root_cm.cleanup()
+
+    resolved_models = sorted(
+        {
+            str(t["agent"]["resolved_model"])
+            for t in trials
+            if isinstance(t.get("agent"), dict) and t["agent"].get("resolved_model")
+        }
+    )
 
     bundle: dict[str, Any] = {
         "schema_version": 1,
@@ -2251,9 +2439,11 @@ def run_evaluation(
         "config": {
             "agent": agent,
             "model": model,
+            "resolved_models": resolved_models,
             "scenarios": scenarios,
             "arms": arms,
             "runs_per_scenario": runs,
+            "workers": workers,
             "weavr_bin": resolved_weavr,
             "mcp_supported": mcp_supported,
             "timeout_seconds": timeout_seconds,
@@ -2389,6 +2579,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Additional CLI argument forwarded to the agent binary (repeatable).",
     )
     parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Maximum number of isolated trials to run concurrently (default: 1).",
+    )
+    parser.add_argument(
         "--quiet",
         action="store_true",
         help="Suppress progress logging.",
@@ -2396,6 +2592,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.runs < 1:
         parser.error("--runs must be >= 1")
+    if args.workers < 1:
+        parser.error("--workers must be >= 1")
     args.scenarios = _parse_csv_list(args.scenarios, SCENARIO_ORDER, allow_all=True)
     args.arms = _parse_csv_list(args.arms.upper(), VALID_ARMS, allow_all=False)
     return args
@@ -2424,6 +2622,7 @@ def main(argv: list[str] | None = None) -> int:
             permission_mode=args.permission_mode,
             mock_profile=args.mock_profile,
             extra_args=args.extra_arg,
+            workers=args.workers,
             quiet=args.quiet,
         )
     except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
