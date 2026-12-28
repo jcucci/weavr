@@ -134,6 +134,7 @@ cargo install weavr-cli --no-default-features --features jj,ast-rust
 - [VCS integration (Git & jj)](docs/vcs.md)
 - [Configuration](docs/configuration.md)
 - [Themes & customization](docs/themes.md)
+- [Benchmarks & evaluation](docs/benchmarks.md)
 - [Changelog](CHANGELOG.md)
 
 ## License
