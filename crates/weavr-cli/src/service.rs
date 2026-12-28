@@ -240,17 +240,21 @@ pub(crate) fn run_headless_targets(
     })
 }
 
+/// Options controlling re-inspection of remaining hunks after an AST pre-pass.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RemainingInspectOptions {
+    pub context_lines: usize,
+    pub include_ast_preview: bool,
+}
+
 /// Options for running the compound AST pre-pass + remaining-hunk inspection workflow.
-#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct AstMergeOptions<'a> {
     pub files: &'a [PathBuf],
     pub vcs: VcsChoice,
     pub dry_run: bool,
     pub partial: bool,
     pub auto_stage: bool,
-    pub inspect_remaining: bool,
-    pub context_lines: usize,
-    pub include_ast_preview: bool,
+    pub inspect_remaining: Option<RemainingInspectOptions>,
 }
 
 /// Outcome of the compound AST pre-pass + optional remaining-hunk inspection.
@@ -291,13 +295,13 @@ pub(crate) fn ast_merge_and_inspect(
             .push("weavr: VCS backend not found, staging disabled".into());
     }
 
-    let remaining_files = if options.inspect_remaining {
+    let remaining_files = if let Some(inspect_opts) = options.inspect_remaining {
         Some(inspect::inspect_remaining_after_headless(
             &targets,
             &headless,
             options.dry_run,
-            options.context_lines,
-            options.include_ast_preview,
+            inspect_opts.context_lines,
+            inspect_opts.include_ast_preview,
             Some(config),
         )?)
     } else {

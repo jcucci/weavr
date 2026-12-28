@@ -12,7 +12,7 @@ use crate::headless::{AstAttempt, AstHandle};
 use crate::output::{
     self, JsonAstPreview, JsonInspectContext, JsonInspectFile, JsonInspectHunk, JsonInspectOutput,
 };
-use crate::service::{self, AstMergeOptions, HeadlessOutcome};
+use crate::service::{self, AstMergeOptions, HeadlessOutcome, RemainingInspectOptions};
 
 /// Builds a deterministic AST merge preview for a single hunk.
 fn build_ast_preview(
@@ -88,6 +88,49 @@ fn inspect_content(
     })
 }
 
+/// Reads a target file from disk, mapping `NotFound` to [`CliError::FileNotFound`].
+fn read_target_content(target: &ResolvedTarget) -> Result<String, CliError> {
+    std::fs::read_to_string(&target.read_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            CliError::FileNotFound(target.display_path.clone())
+        } else {
+            CliError::Io(e)
+        }
+    })
+}
+
+/// Invokes `f` with an [`AstHandle`] configured for optional AST preview generation.
+fn with_ast_preview_handle<T>(
+    include_ast_preview: bool,
+    config: Option<&WeavrConfig>,
+    f: impl FnOnce(&AstHandle<'_>) -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    #[cfg(feature = "ast")]
+    {
+        let ast_strategy_obj;
+        let ast_handle = if include_ast_preview {
+            if let Some(cfg) = config {
+                if cfg.ast.enabled {
+                    ast_strategy_obj = crate::tui::build_ast_strategy(&cfg.ast);
+                    AstHandle::some(&ast_strategy_obj)
+                } else {
+                    AstHandle::disabled()
+                }
+            } else {
+                AstHandle::none()
+            }
+        } else {
+            AstHandle::none()
+        };
+        f(&ast_handle)
+    }
+    #[cfg(not(feature = "ast"))]
+    {
+        let _ = (include_ast_preview, config);
+        f(&AstHandle::none())
+    }
+}
+
 /// Re-parses remaining conflicted files after a headless partial pass, emitting
 /// freshly re-indexed hunk IDs, `content_hash`es, and context lines.
 ///
@@ -103,64 +146,38 @@ pub(crate) fn inspect_remaining_after_headless(
     include_ast_preview: bool,
     config: Option<&WeavrConfig>,
 ) -> Result<Vec<JsonInspectFile>, CliError> {
-    #[cfg(feature = "ast")]
-    let ast_strategy_obj;
-    #[cfg(feature = "ast")]
-    let ast_handle = if include_ast_preview {
-        if let Some(cfg) = config {
-            if cfg.ast.enabled {
-                ast_strategy_obj = crate::tui::build_ast_strategy(&cfg.ast);
-                AstHandle::some(&ast_strategy_obj)
-            } else {
-                AstHandle::disabled()
+    with_ast_preview_handle(include_ast_preview, config, |ast_handle| {
+        let mut remaining = Vec::new();
+        for (target, result) in targets.iter().zip(outcome.files.iter()) {
+            if !result.is_partial() {
+                continue;
             }
-        } else {
-            AstHandle::none()
-        }
-    } else {
-        AstHandle::none()
-    };
-    #[cfg(not(feature = "ast"))]
-    let ast_handle = AstHandle::none();
-    #[cfg(not(feature = "ast"))]
-    let _ = config;
+            let inspected = if dry_run {
+                inspect_content(
+                    &result.output,
+                    &target.display_path,
+                    context_lines,
+                    include_ast_preview,
+                    ast_handle,
+                )?
+            } else {
+                let disk_content = read_target_content(target)?;
+                inspect_content(
+                    &disk_content,
+                    &target.display_path,
+                    context_lines,
+                    include_ast_preview,
+                    ast_handle,
+                )?
+            };
 
-    let mut remaining = Vec::new();
-    for (target, result) in targets.iter().zip(outcome.files.iter()) {
-        if !result.is_partial() {
-            continue;
+            if !inspected.hunks.is_empty() {
+                remaining.push(inspected);
+            }
         }
-        let inspected = if dry_run {
-            inspect_content(
-                &result.output,
-                &target.display_path,
-                context_lines,
-                include_ast_preview,
-                &ast_handle,
-            )?
-        } else {
-            let disk_content = std::fs::read_to_string(&target.read_path).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    CliError::FileNotFound(target.display_path.clone())
-                } else {
-                    CliError::Io(e)
-                }
-            })?;
-            inspect_content(
-                &disk_content,
-                &target.display_path,
-                context_lines,
-                include_ast_preview,
-                &ast_handle,
-            )?
-        };
 
-        if !inspected.hunks.is_empty() {
-            remaining.push(inspected);
-        }
-    }
-
-    Ok(remaining)
+        Ok(remaining)
+    })
 }
 
 /// Inspects the resolved files and builds the structured JSON output.
@@ -170,46 +187,20 @@ pub(crate) fn inspect_files(
 ) -> Result<JsonInspectOutput, CliError> {
     let targets = discovery::resolve_target_paths(&args.files, args.vcs)?;
 
-    #[cfg(feature = "ast")]
-    let ast_strategy_obj;
-    #[cfg(feature = "ast")]
-    let ast_handle = if args.include_ast_preview {
-        if let Some(cfg) = config {
-            if cfg.ast.enabled {
-                ast_strategy_obj = crate::tui::build_ast_strategy(&cfg.ast);
-                AstHandle::some(&ast_strategy_obj)
-            } else {
-                AstHandle::disabled()
-            }
-        } else {
-            AstHandle::none()
+    let files = with_ast_preview_handle(args.include_ast_preview, config, |ast_handle| {
+        let mut files = Vec::with_capacity(targets.len());
+        for target in &targets {
+            let content = read_target_content(target)?;
+            files.push(inspect_content(
+                &content,
+                &target.display_path,
+                args.context_lines,
+                args.include_ast_preview,
+                ast_handle,
+            )?);
         }
-    } else {
-        AstHandle::none()
-    };
-    #[cfg(not(feature = "ast"))]
-    let ast_handle = AstHandle::none();
-    #[cfg(not(feature = "ast"))]
-    let _ = config;
-
-    let mut files = Vec::with_capacity(targets.len());
-
-    for target in &targets {
-        let content = std::fs::read_to_string(&target.read_path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                CliError::FileNotFound(target.display_path.clone())
-            } else {
-                CliError::Io(e)
-            }
-        })?;
-        files.push(inspect_content(
-            &content,
-            &target.display_path,
-            args.context_lines,
-            args.include_ast_preview,
-            &ast_handle,
-        )?);
-    }
+        Ok(files)
+    })?;
 
     Ok(JsonInspectOutput {
         ast_merge: None,
@@ -234,9 +225,10 @@ pub fn run(args: &InspectArgs, config: Option<&WeavrConfig>) -> Result<i32, CliE
                 dry_run: args.dry_run,
                 partial: true,
                 auto_stage: args.auto_stage && !args.no_stage,
-                inspect_remaining: true,
-                context_lines: args.context_lines,
-                include_ast_preview: args.include_ast_preview,
+                inspect_remaining: Some(RemainingInspectOptions {
+                    context_lines: args.context_lines,
+                    include_ast_preview: args.include_ast_preview,
+                }),
             },
             cfg,
         )?;

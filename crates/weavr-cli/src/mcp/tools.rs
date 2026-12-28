@@ -16,7 +16,7 @@ use crate::error::CliError;
 use crate::mcp::rpc_error;
 use crate::output::JsonAstMergeOutput;
 use crate::resolve::{self, ResolveOptions};
-use crate::service::{self, AstMergeOptions};
+use crate::service::{self, AstMergeOptions, RemainingInspectOptions};
 
 /// Protocol-level error returned as a JSON-RPC `error` object (e.g. `-32602`).
 pub(crate) struct ProtocolError {
@@ -250,12 +250,12 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
         "description": "VCS backend to use (auto tries jj first, then git)."
     });
 
-    #[cfg_attr(not(any(feature = "ast", feature = "ai")), allow(unused_mut))]
-    let mut resolution_strategies = vec!["left", "right", "both", "manual"];
-    #[cfg(feature = "ast")]
-    resolution_strategies.push("ast");
-    #[cfg(feature = "ai")]
-    resolution_strategies.push("ai");
+    let resolution_strategies: &[&str] = match (cfg!(feature = "ast"), cfg!(feature = "ai")) {
+        (true, true) => &["left", "right", "both", "manual", "ast", "ai"],
+        (true, false) => &["left", "right", "both", "manual", "ast"],
+        (false, true) => &["left", "right", "both", "manual", "ai"],
+        (false, false) => &["left", "right", "both", "manual"],
+    };
 
     vec![
         ToolDefinition {
@@ -574,6 +574,10 @@ pub(crate) fn dispatch_tool_call(
         "ast_merge_conflicts" => {
             let args: AstMergeConflictsArgs = parse_args(call.arguments)?;
             let vcs = args.vcs.unwrap_or(default_vcs);
+            let inspect_remaining = args.inspect_remaining.then_some(RemainingInspectOptions {
+                context_lines: args.context_lines,
+                include_ast_preview: false,
+            });
             match service::ast_merge_and_inspect(
                 &AstMergeOptions {
                     files: &args.files,
@@ -581,9 +585,7 @@ pub(crate) fn dispatch_tool_call(
                     dry_run: args.dry_run,
                     partial: args.partial,
                     auto_stage: args.auto_stage,
-                    inspect_remaining: args.inspect_remaining,
-                    context_lines: args.context_lines,
-                    include_ast_preview: false,
+                    inspect_remaining,
                 },
                 config,
             ) {
