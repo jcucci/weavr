@@ -27,10 +27,12 @@
 mod config;
 mod error;
 pub mod mergers;
+pub mod scope;
 mod strategy;
 
 pub use config::AstConfig;
 pub use error::AstError;
+pub use scope::{find_enclosing_scope, resolve_hunk_scopes, EnclosingScope};
 pub use strategy::AstStrategy;
 
 use std::path::Path;

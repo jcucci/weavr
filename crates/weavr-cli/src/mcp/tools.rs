@@ -110,28 +110,26 @@ struct ListConflictsArgs {
     vcs: Option<VcsChoice>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+/// Default context lines for MCP inspection tools (`inspect_conflicts` and `ast_merge_conflicts`).
+const DEFAULT_MCP_CONTEXT_LINES: usize = 8;
+
+const fn default_mcp_context_lines() -> usize {
+    DEFAULT_MCP_CONTEXT_LINES
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InspectConflictsArgs {
     #[serde(default)]
     files: Vec<PathBuf>,
     #[serde(default)]
     vcs: Option<VcsChoice>,
-    #[serde(default = "default_context_lines")]
+    #[serde(default = "default_mcp_context_lines")]
     context_lines: usize,
     #[serde(default)]
     include_ast_preview: bool,
-}
-
-const fn default_context_lines() -> usize {
-    weavr_core::DEFAULT_CONTEXT_LINES
-}
-
-/// Default context lines for compound `ast_merge_conflicts` remaining-hunk inspection.
-const DEFAULT_COMPOUND_CONTEXT_LINES: usize = 8;
-
-const fn default_compound_context_lines() -> usize {
-    DEFAULT_COMPOUND_CONTEXT_LINES
+    #[serde(default = "default_true")]
+    include_scope: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,8 +148,10 @@ struct AstMergeConflictsArgs {
     auto_stage: bool,
     #[serde(default = "default_true")]
     inspect_remaining: bool,
-    #[serde(default = "default_compound_context_lines")]
+    #[serde(default = "default_mcp_context_lines")]
     context_lines: usize,
+    #[serde(default = "default_true")]
+    include_scope: bool,
 }
 
 const fn default_true() -> bool {
@@ -278,7 +278,7 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "inspect_conflicts",
-            description: "Read-only conflict inspection (no files modified). Parses conflict hunks from specified or VCS-discovered files, returning hunk IDs, deterministic 16-char hex content_hash values, left/right/base sides, surrounding context lines, and optional deterministic AST merge previews. Use this for proposal-only / review-only workflows (with include_ast_preview: true). When authorized to resolve conflicts directly, prefer ast_merge_conflicts (with inspect_remaining: true, the default) to merge structural hunks and inspect remaining conflicts in a single call.",
+            description: "Read-only conflict inspection (no files modified). Parses conflict hunks from specified or VCS-discovered files, returning hunk IDs, deterministic 16-char hex content_hash values, left/right/base sides, surrounding context lines (default: 8), enclosing symbol/signature scope metadata (default: true for Rust, C#, TypeScript, Go), and optional deterministic AST merge previews. Use this for proposal-only / review-only workflows (with include_ast_preview: true). When authorized to resolve conflicts directly, prefer ast_merge_conflicts (with inspect_remaining: true, the default) to merge structural hunks and inspect remaining conflicts in a single call.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -291,13 +291,18 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
                     "context_lines": {
                         "type": "integer",
                         "minimum": 0,
-                        "default": weavr_core::DEFAULT_CONTEXT_LINES,
+                        "default": DEFAULT_MCP_CONTEXT_LINES,
                         "description": "Number of context lines to include before and after each conflict hunk."
                     },
                     "include_ast_preview": {
                         "type": "boolean",
                         "default": false,
                         "description": "Include deterministic AST merge availability and preview per hunk (when compiled with AST support)."
+                    },
+                    "include_scope": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include enclosing symbol/signature scope metadata per hunk for AST-supported languages (Rust, C#, TypeScript, Go); gracefully omitted for unsupported languages or parse errors."
                     }
                 },
                 "additionalProperties": false
@@ -312,7 +317,7 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "ast_merge_conflicts",
-            description: "Primary single-call entry point for direct conflict resolution: auto-discovers conflicted files, applies deterministic AST structural merges to unambiguous hunks (imports, disjoint declarations) while preserving markers for ambiguous hunks (partial: true), and immediately returns freshly re-indexed remaining_files (hunk IDs, content_hash values, left/right/base, and context lines) when inspect_remaining is true (default). Supports dry_run preview.",
+            description: "Primary single-call entry point for direct conflict resolution: auto-discovers conflicted files, applies deterministic AST structural merges to unambiguous hunks (imports, disjoint declarations) while preserving markers for ambiguous hunks (partial: true), and immediately returns freshly re-indexed remaining_files (hunk IDs, content_hash values, left/right/base, context lines, and enclosing scope metadata) when inspect_remaining is true (default). Supports dry_run preview.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -340,13 +345,18 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
                     "inspect_remaining": {
                         "type": "boolean",
                         "default": true,
-                        "description": "Immediately re-parse remaining conflicted files after AST merge and return remaining_files with fresh hunk IDs, content_hash values, and surrounding context."
+                        "description": "Immediately re-parse remaining conflicted files after AST merge and return remaining_files with fresh hunk IDs, content_hash values, surrounding context, and enclosing scope."
                     },
                     "context_lines": {
                         "type": "integer",
                         "minimum": 0,
-                        "default": DEFAULT_COMPOUND_CONTEXT_LINES,
+                        "default": DEFAULT_MCP_CONTEXT_LINES,
                         "description": "Number of context lines before and after each remaining conflict hunk when inspect_remaining is true."
+                    },
+                    "include_scope": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include enclosing symbol/signature scope metadata per remaining hunk when inspect_remaining is true."
                     }
                 },
                 "additionalProperties": false
@@ -560,6 +570,7 @@ pub(crate) fn dispatch_tool_call(
                 vcs: args.vcs.unwrap_or(default_vcs),
                 context_lines: args.context_lines,
                 include_ast_preview: args.include_ast_preview,
+                include_scope: args.include_scope,
                 apply_ast: false,
                 dry_run: false,
                 auto_stage: false,
@@ -577,6 +588,7 @@ pub(crate) fn dispatch_tool_call(
             let inspect_remaining = args.inspect_remaining.then_some(RemainingInspectOptions {
                 context_lines: args.context_lines,
                 include_ast_preview: false,
+                include_scope: args.include_scope,
             });
             match service::ast_merge_and_inspect(
                 &AstMergeOptions {

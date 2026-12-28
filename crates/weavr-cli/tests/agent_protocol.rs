@@ -1391,3 +1391,255 @@ fn compound_inspect_apply_ast_and_resolve_in_jj_repo() {
         .unwrap()
         .ends_with('\n'));
 }
+
+// =========================================================================
+// --include-scope integration tests
+// =========================================================================
+
+#[cfg(all(
+    feature = "ast-rust",
+    feature = "ast-typescript",
+    feature = "ast-go",
+    feature = "ast-csharp"
+))]
+const MULTILANG_SCOPE_FIXTURES: &[(&str, &str)] = &[
+    (
+        "ledger.rs",
+        "\
+<<<<<<< HEAD
+use std::collections::BTreeSet;
+=======
+use std::collections::HashMap;
+>>>>>>> branch
+
+pub fn calculate_fee(amount: i64, expedited: bool) -> i64 {
+<<<<<<< HEAD
+    amount / 50
+=======
+    if expedited { amount / 50 + 500 } else { amount / 50 }
+>>>>>>> branch
+}
+
+impl MergeSession {
+    pub fn apply_partial(&mut self) -> Result<(), ()> {
+<<<<<<< HEAD
+        Ok(())
+=======
+        Err(())
+>>>>>>> branch
+    }
+}
+",
+    ),
+    (
+        "service.ts",
+        "\
+export class LedgerService {
+  public async reconcile(entries: string[]): Promise<number> {
+<<<<<<< HEAD
+    return entries.length;
+=======
+    return entries.length + 1;
+>>>>>>> branch
+  }
+}
+",
+    ),
+    (
+        "server.go",
+        "\
+package server
+
+func (s *Server) HandleRequest(id string) error {
+<<<<<<< HEAD
+	return nil
+=======
+	return errNotFound
+>>>>>>> branch
+}
+",
+    ),
+    (
+        "Calculator.cs",
+        "\
+namespace Billing
+{
+    public class FeeCalculator
+    {
+        public decimal Compute(decimal amount)
+        {
+<<<<<<< HEAD
+            return amount * 0.02m;
+=======
+            return amount * 0.03m;
+>>>>>>> branch
+        }
+    }
+}
+",
+    ),
+    (
+        "notes.md",
+        "# Notes\n<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> branch\n",
+    ),
+    (
+        "broken.rs",
+        "<<<<<<< HEAD\nfn broken( { {\n=======\nfn broken2( { {\n>>>>>>> branch\n",
+    ),
+];
+
+#[cfg(all(
+    feature = "ast-rust",
+    feature = "ast-typescript",
+    feature = "ast-go",
+    feature = "ast-csharp"
+))]
+fn write_multilang_scope_fixtures(dir: &Path) -> Vec<std::path::PathBuf> {
+    MULTILANG_SCOPE_FIXTURES
+        .iter()
+        .map(|(name, body)| {
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            path
+        })
+        .collect()
+}
+
+#[cfg(all(
+    feature = "ast-rust",
+    feature = "ast-typescript",
+    feature = "ast-go",
+    feature = "ast-csharp"
+))]
+#[test]
+fn inspect_include_scope_covers_rust_ts_go_csharp_and_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_multilang_scope_fixtures(dir.path());
+
+    let mut cmd = weavr_cmd();
+    cmd.args(["inspect", "--include-scope"]);
+    for path in &paths {
+        cmd.arg(path);
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let json: Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    let files = json["files"].as_array().unwrap();
+    assert_eq!(files.len(), 6);
+
+    let rs_hunks = files[0]["hunks"].as_array().unwrap();
+    assert!(rs_hunks[0].get("scope").is_none());
+    assert_eq!(rs_hunks[1]["scope"]["symbol"], "calculate_fee");
+    assert_eq!(
+        rs_hunks[1]["scope"]["signature"],
+        "pub fn calculate_fee(amount: i64, expedited: bool) -> i64"
+    );
+    assert_eq!(
+        rs_hunks[2]["scope"]["symbol"],
+        "impl MergeSession > apply_partial"
+    );
+    assert_eq!(
+        rs_hunks[2]["scope"]["signature"],
+        "impl MergeSession > pub fn apply_partial(&mut self) -> Result<(), ()>"
+    );
+
+    assert_eq!(
+        files[1]["hunks"][0]["scope"]["symbol"],
+        "LedgerService > reconcile"
+    );
+    assert_eq!(
+        files[1]["hunks"][0]["scope"]["signature"],
+        "export class LedgerService > public async reconcile(entries: string[]): Promise<number>"
+    );
+    assert_eq!(
+        files[2]["hunks"][0]["scope"]["symbol"],
+        "(*Server) > HandleRequest"
+    );
+    assert_eq!(
+        files[2]["hunks"][0]["scope"]["signature"],
+        "func (s *Server) HandleRequest(id string) error"
+    );
+    assert_eq!(
+        files[3]["hunks"][0]["scope"]["symbol"],
+        "Billing > FeeCalculator > Compute"
+    );
+    assert_eq!(
+        files[3]["hunks"][0]["scope"]["signature"],
+        "namespace Billing > public class FeeCalculator > public decimal Compute(decimal amount)"
+    );
+    assert!(files[4]["hunks"][0].get("scope").is_none());
+    assert!(files[5]["hunks"][0].get("scope").is_none());
+}
+
+#[cfg(feature = "ast-rust")]
+#[test]
+fn inspect_apply_ast_forwards_include_scope_to_remaining_hunks() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lib.rs");
+    std::fs::write(
+        &file,
+        "\
+<<<<<<< HEAD
+use std::collections::BTreeSet;
+=======
+use std::collections::HashMap;
+>>>>>>> branch
+
+pub fn calculate_fee(amount: i64) -> i64 {
+<<<<<<< HEAD
+    amount / 50
+=======
+    amount / 25
+>>>>>>> branch
+}
+",
+    )
+    .unwrap();
+
+    let out = weavr_cmd()
+        .args([
+            "inspect",
+            "--apply-ast",
+            "--dry-run",
+            "--include-scope",
+            file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    assert_eq!(json["ast_merge"]["results"][0]["hunks_resolved"], 1);
+    let remaining_hunks = json["files"][0]["hunks"].as_array().unwrap();
+    assert_eq!(remaining_hunks.len(), 1);
+    assert_eq!(remaining_hunks[0]["id"], 0);
+    assert_eq!(remaining_hunks[0]["scope"]["symbol"], "calculate_fee");
+    assert_eq!(
+        remaining_hunks[0]["scope"]["signature"],
+        "pub fn calculate_fee(amount: i64) -> i64"
+    );
+}
+
+#[cfg(not(feature = "ast"))]
+#[test]
+fn inspect_include_scope_omits_scope_without_ast_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lib.rs");
+    std::fs::write(&file, RUST_CONFLICT_A).unwrap();
+
+    let out = weavr_cmd()
+        .args(["inspect", "--include-scope", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let json: Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    assert!(json["files"][0]["hunks"][0].get("scope").is_none());
+}

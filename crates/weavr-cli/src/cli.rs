@@ -141,6 +141,10 @@ pub struct InspectArgs {
     #[arg(long)]
     pub include_ast_preview: bool,
 
+    /// Include enclosing symbol/signature scope metadata per hunk (when compiled with `ast`)
+    #[arg(long)]
+    pub include_scope: bool,
+
     /// Run deterministic AST partial pre-pass before inspecting remaining hunks
     #[arg(long)]
     pub apply_ast: bool,
@@ -712,6 +716,7 @@ mod tests {
             assert_eq!(args.vcs, VcsChoice::Auto);
             assert_eq!(args.context_lines, weavr_core::DEFAULT_CONTEXT_LINES);
             assert!(!args.include_ast_preview);
+            assert!(!args.include_scope);
         } else {
             panic!("expected Inspect command");
         }
@@ -737,12 +742,14 @@ mod tests {
             "--context-lines",
             "10",
             "--include-ast-preview",
+            "--include-scope",
         ]);
         if let Some(Command::Inspect(args)) = cli.command {
             assert!(args.files.is_empty());
             assert_eq!(args.vcs, VcsChoice::Git);
             assert_eq!(args.context_lines, 10);
             assert!(args.include_ast_preview);
+            assert!(args.include_scope);
         } else {
             panic!("expected Inspect command");
         }

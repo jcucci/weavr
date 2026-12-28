@@ -68,7 +68,7 @@ directories = "6"
 syn = { version = "3", features = ["full", "parsing", "printing"] }
 quote = "1"
 prettyplease = "0.3"
-proc-macro2 = "1"
+proc-macro2 = { version = "1", features = ["span-locations"] }
 tree-sitter = "0.27"
 tree-sitter-c-sharp = "0.25"
 tree-sitter-language = "0.1"

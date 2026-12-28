@@ -10,7 +10,8 @@ use crate::discovery::{self, ResolvedTarget};
 use crate::error::{exit_codes, CliError};
 use crate::headless::{AstAttempt, AstHandle};
 use crate::output::{
-    self, JsonAstPreview, JsonInspectContext, JsonInspectFile, JsonInspectHunk, JsonInspectOutput,
+    self, JsonAstPreview, JsonEnclosingScope, JsonInspectContext, JsonInspectFile, JsonInspectHunk,
+    JsonInspectOutput,
 };
 use crate::service::{self, AstMergeOptions, HeadlessOutcome, RemainingInspectOptions};
 
@@ -38,12 +39,37 @@ fn build_ast_preview(
     }
 }
 
+/// Computes enclosing scopes for all hunks in `session` when `include_scope` is enabled.
+fn compute_hunk_scopes(
+    session: &MergeSession,
+    language: weavr_core::Language,
+    include_scope: bool,
+) -> Vec<Option<JsonEnclosingScope>> {
+    #[cfg(feature = "ast")]
+    {
+        if include_scope {
+            weavr_ast::resolve_hunk_scopes(session, language)
+                .into_iter()
+                .map(|s| s.map(JsonEnclosingScope::from))
+                .collect()
+        } else {
+            (0..session.hunks().len()).map(|_| None).collect()
+        }
+    }
+    #[cfg(not(feature = "ast"))]
+    {
+        let _ = (language, include_scope);
+        (0..session.hunks().len()).map(|_| None).collect()
+    }
+}
+
 /// Parses raw file content into a structured [`JsonInspectFile`].
 fn inspect_content(
     content: &str,
     display_path: &Path,
     context_lines: usize,
     include_ast_preview: bool,
+    include_scope: bool,
     ast_handle: &AstHandle<'_>,
 ) -> Result<JsonInspectFile, CliError> {
     let session = MergeSession::from_conflicted_with_context(
@@ -51,13 +77,16 @@ fn inspect_content(
         display_path.to_path_buf(),
         context_lines,
     )?;
-    let language = detect_language(display_path).display_name().to_string();
+    let detected_language = detect_language(display_path);
+    let language = detected_language.display_name().to_string();
     let format = session.format().map(|f| f.as_str().to_string());
+    let scopes = compute_hunk_scopes(&session, detected_language, include_scope);
 
     let hunks: Vec<JsonInspectHunk> = session
         .hunks()
         .iter()
-        .map(|h| {
+        .zip(scopes)
+        .map(|(h, scope)| {
             let ast_preview = if include_ast_preview {
                 Some(build_ast_preview(h, display_path, ast_handle))
             } else {
@@ -76,6 +105,7 @@ fn inspect_content(
                     start_line_right: h.context.start_line_right,
                 },
                 ast_preview,
+                scope,
             }
         })
         .collect();
@@ -142,11 +172,10 @@ pub(crate) fn inspect_remaining_after_headless(
     targets: &[ResolvedTarget],
     outcome: &HeadlessOutcome,
     dry_run: bool,
-    context_lines: usize,
-    include_ast_preview: bool,
+    options: RemainingInspectOptions,
     config: Option<&WeavrConfig>,
 ) -> Result<Vec<JsonInspectFile>, CliError> {
-    with_ast_preview_handle(include_ast_preview, config, |ast_handle| {
+    with_ast_preview_handle(options.include_ast_preview, config, |ast_handle| {
         let mut remaining = Vec::new();
         for (target, result) in targets.iter().zip(outcome.files.iter()) {
             if !result.is_partial() {
@@ -156,8 +185,9 @@ pub(crate) fn inspect_remaining_after_headless(
                 inspect_content(
                     &result.output,
                     &target.display_path,
-                    context_lines,
-                    include_ast_preview,
+                    options.context_lines,
+                    options.include_ast_preview,
+                    options.include_scope,
                     ast_handle,
                 )?
             } else {
@@ -165,8 +195,9 @@ pub(crate) fn inspect_remaining_after_headless(
                 inspect_content(
                     &disk_content,
                     &target.display_path,
-                    context_lines,
-                    include_ast_preview,
+                    options.context_lines,
+                    options.include_ast_preview,
+                    options.include_scope,
                     ast_handle,
                 )?
             };
@@ -196,6 +227,7 @@ pub(crate) fn inspect_files(
                 &target.display_path,
                 args.context_lines,
                 args.include_ast_preview,
+                args.include_scope,
                 ast_handle,
             )?);
         }
@@ -228,6 +260,7 @@ pub fn run(args: &InspectArgs, config: Option<&WeavrConfig>) -> Result<i32, CliE
                 inspect_remaining: Some(RemainingInspectOptions {
                     context_lines: args.context_lines,
                     include_ast_preview: args.include_ast_preview,
+                    include_scope: args.include_scope,
                 }),
             },
             cfg,
@@ -267,6 +300,7 @@ mod tests {
             vcs: VcsChoice::Auto,
             context_lines: weavr_core::DEFAULT_CONTEXT_LINES,
             include_ast_preview: false,
+            include_scope: false,
             apply_ast: false,
             dry_run: false,
             auto_stage: false,
@@ -456,5 +490,56 @@ use std::path::PathBuf;
             .reason
             .as_deref()
             .is_some_and(|r| r.contains("not enabled")));
+    }
+
+    #[cfg(feature = "ast-rust")]
+    #[test]
+    fn inspect_include_scope_emits_enclosing_symbol_for_rust() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lib.rs");
+        let content = "\
+impl MergeSession {
+    pub fn apply_partial(&mut self) -> i32 {
+<<<<<<< HEAD
+        1
+=======
+        2
+>>>>>>> branch
+    }
+}
+";
+        std::fs::write(&file, content).unwrap();
+
+        // Omitted when include_scope is false
+        let res_without = inspect_files(&inspect_args(vec![file.clone()]), None).unwrap();
+        assert!(res_without.files[0].hunks[0].scope.is_none());
+
+        // Populated when include_scope is true
+        let mut args = inspect_args(vec![file]);
+        args.include_scope = true;
+        let res_with = inspect_files(&args, None).unwrap();
+        let scope = res_with.files[0].hunks[0]
+            .scope
+            .as_ref()
+            .expect("scope should be populated");
+        assert_eq!(scope.symbol, "impl MergeSession > apply_partial");
+        assert_eq!(
+            scope.signature,
+            "impl MergeSession > pub fn apply_partial(&mut self) -> i32"
+        );
+        assert_eq!(scope.start_line, 2);
+        assert_eq!(scope.end_line, 8);
+    }
+
+    #[test]
+    fn inspect_include_scope_gracefully_omits_unsupported_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.md");
+        std::fs::write(&file, conflict_content()).unwrap();
+
+        let mut args = inspect_args(vec![file]);
+        args.include_scope = true;
+        let res = inspect_files(&args, None).unwrap();
+        assert!(res.files[0].hunks[0].scope.is_none());
     }
 }
