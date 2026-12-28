@@ -2,9 +2,12 @@
 
 use std::collections::BTreeSet;
 
+#[cfg(any(feature = "csharp", feature = "typescript", feature = "go"))]
 use weavr_core::ConflictHunk;
 
+#[cfg(any(feature = "csharp", feature = "typescript", feature = "go"))]
 use crate::error::AstError;
+#[cfg(any(feature = "csharp", feature = "typescript", feature = "go"))]
 use crate::AstMergeResult;
 
 /// The result of a language-specific merge, generic over the parsed item type.
@@ -22,6 +25,7 @@ pub(crate) struct RawMergeOutput<D> {
 /// 3. Dispatch to two-way or three-way merge.
 /// 4. Format the merged items into a string.
 /// 5. Return an [`AstMergeResult`].
+#[cfg(any(feature = "csharp", feature = "typescript", feature = "go"))]
 pub(crate) fn try_merge_ast<D>(
     hunk: &ConflictHunk,
     parse: impl Fn(&str) -> Option<Vec<D>>,
@@ -29,6 +33,10 @@ pub(crate) fn try_merge_ast<D>(
     merge_three_way: impl FnOnce(&[D], &[D], &[D]) -> Result<Option<RawMergeOutput<D>>, AstError>,
     format: impl FnOnce(&[D]) -> Result<String, AstError>,
 ) -> Result<Option<AstMergeResult>, AstError> {
+    if hunk.is_multi_sided() {
+        return Ok(None);
+    }
+
     let Some(left) = parse(&hunk.left.text) else {
         return Ok(None);
     };

@@ -546,3 +546,220 @@ theirs
         unresolvable_original
     );
 }
+
+// =========================================================================
+// Rust intra-declaration & manifest (TOML / JSON) AST integration tests
+// =========================================================================
+
+#[cfg(feature = "ast-rust")]
+#[test]
+fn headless_ast_resolves_rust_struct_enum_and_match_arm_fragments() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("service.rs");
+    std::fs::write(
+        &file,
+        "\
+pub struct Config {
+    pub timeout_ms: u64,
+<<<<<<< HEAD
+    pub rate_limit_rps: u32,
+=======
+    pub max_payload_bytes: usize,
+>>>>>>> branch
+}
+
+pub enum ServiceError {
+    Internal(String),
+<<<<<<< HEAD
+    RateLimited { retry_after_ms: u64 },
+=======
+    QuotaExceeded { limit: usize },
+>>>>>>> branch
+}
+
+pub fn should_retry(err: &ServiceError) -> bool {
+    match err {
+        ServiceError::Internal(_) => true,
+<<<<<<< HEAD
+        ServiceError::RateLimited { .. } => true,
+=======
+        ServiceError::QuotaExceeded { .. } => false,
+>>>>>>> branch
+    }
+}
+",
+    )
+    .unwrap();
+
+    let output = weavr_cmd()
+        .args([
+            "--headless",
+            "--strategy=ast",
+            "--partial",
+            "--format=json",
+            file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    assert_eq!(json["results"][0]["hunks_resolved"], 3);
+    assert_eq!(
+        json["results"][0]["unresolved_hunks"],
+        serde_json::json!([])
+    );
+
+    let result = std::fs::read_to_string(&file).unwrap();
+    assert!(!result.contains("<<<<<<<"));
+    assert!(result.contains("    pub rate_limit_rps: u32,\n    pub max_payload_bytes: usize,"));
+    assert!(result
+        .contains("    RateLimited { retry_after_ms: u64 },\n    QuotaExceeded { limit: usize },"));
+    assert!(result.contains(
+        "        ServiceError::RateLimited { .. } => true,\n        ServiceError::QuotaExceeded { .. } => false,"
+    ));
+}
+
+#[cfg(feature = "ast-toml")]
+#[test]
+fn headless_and_merge_driver_ast_merge_cargo_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let cargo = dir.path().join("Cargo.toml");
+    std::fs::write(
+        &cargo,
+        "\
+[package]
+name = \"demo\"
+version = \"0.1.0\"
+
+[dependencies]
+serde = \"1.0\"
+<<<<<<< HEAD
+tokio = { version = \"1\", features = [\"rt\"] }
+=======
+thiserror = \"2.0\"
+>>>>>>> branch
+",
+    )
+    .unwrap();
+
+    let output = weavr_cmd()
+        .args([
+            "--headless",
+            "--strategy=ast",
+            "--partial",
+            "--format=json",
+            cargo.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    let merged = std::fs::read_to_string(&cargo).unwrap();
+    assert!(!merged.contains("<<<<<<<"));
+    let parsed: toml::Table = toml::from_str(&merged).expect("merged Cargo.toml must be valid");
+    let deps = parsed["dependencies"].as_table().unwrap();
+    assert!(deps.contains_key("serde"));
+    assert!(deps.contains_key("tokio"));
+    assert!(deps.contains_key("thiserror"));
+
+    // Also verify 3-way merge-driver respects deleted dependency in TOML
+    let base = temp_file("[dependencies]\nserde = \"1.0\"\nold = \"0.1\"\n");
+    let ours = temp_file("[dependencies]\nserde = \"1.0\"\ntokio = \"1.0\"\n");
+    let theirs = temp_file("[dependencies]\nserde = \"1.0\"\nold = \"0.1\"\nthiserror = \"2.0\"\n");
+
+    let md = weavr_cmd()
+        .args([
+            "merge-driver",
+            "--strategy=ast",
+            base.path().to_str().unwrap(),
+            ours.path().to_str().unwrap(),
+            theirs.path().to_str().unwrap(),
+            "7",
+            "Cargo.toml",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(md.status.code(), Some(0));
+    let md_result = std::fs::read_to_string(ours.path()).unwrap();
+    let md_parsed: toml::Table = toml::from_str(&md_result).expect("valid merged Cargo.toml");
+    let md_deps = md_parsed["dependencies"].as_table().unwrap();
+    assert!(md_deps.contains_key("serde"));
+    assert!(md_deps.contains_key("tokio"));
+    assert!(md_deps.contains_key("thiserror"));
+    assert!(!md_deps.contains_key("old"));
+}
+
+#[cfg(feature = "ast-json")]
+#[test]
+fn headless_ast_merges_package_json_and_skips_lockfile() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("package.json");
+    std::fs::write(
+        &pkg,
+        "\
+{
+  \"name\": \"demo\",
+  \"dependencies\": {
+    \"express\": \"^4.18.0\",
+<<<<<<< HEAD
+    \"lodash\": \"^4.17.21\",
+    \"axios\": \"^1.6.0\"
+=======
+    \"lodash\": \"^4.17.21\",
+    \"zod\": \"^3.22.0\"
+>>>>>>> branch
+  }
+}
+",
+    )
+    .unwrap();
+
+    let output = weavr_cmd()
+        .args([
+            "--headless",
+            "--strategy=ast",
+            "--partial",
+            "--format=json",
+            pkg.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    let merged = std::fs::read_to_string(&pkg).unwrap();
+    assert!(!merged.contains("<<<<<<<"));
+    let parsed: serde_json::Value =
+        serde_json::from_str(&merged).expect("merged package.json must be valid JSON");
+    assert_eq!(parsed["dependencies"]["express"], "^4.18.0");
+    assert_eq!(parsed["dependencies"]["lodash"], "^4.17.21");
+    assert_eq!(parsed["dependencies"]["axios"], "^1.6.0");
+    assert_eq!(parsed["dependencies"]["zod"], "^3.22.0");
+
+    // Verify package-lock.json is NOT structurally merged (preserves markers with exit 1)
+    let lock = dir.path().join("package-lock.json");
+    let lock_original = "\
+{
+  \"packages\": {
+<<<<<<< HEAD
+    \"a\": {}
+=======
+    \"b\": {}
+>>>>>>> branch
+  }
+}
+";
+    std::fs::write(&lock, lock_original).unwrap();
+
+    let lock_out = weavr_cmd()
+        .args([
+            "--headless",
+            "--strategy=ast",
+            "--partial",
+            lock.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(lock_out.status.code(), Some(1));
+    assert!(std::fs::read_to_string(&lock).unwrap().contains("<<<<<<<"));
+}

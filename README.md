@@ -8,7 +8,7 @@ weavr treats merge conflicts as explicit, hash-guarded domain objects rather tha
 
 ## The 3-step merge workflow
 
-1. **Deterministic AST pre-pass** — Clear unambiguous structural conflicts (imports, disjoint declarations in Rust, C#, TypeScript, and Go) with zero tokens and zero hallucination risk, while preserving conflict markers for genuinely semantic conflicts:
+1. **Deterministic AST pre-pass** — Clear unambiguous structural conflicts (imports, disjoint declarations, Rust intra-declaration fields/variants/match arms, and TOML/JSON manifests across Rust, C#, TypeScript, Go, TOML, and JSON) with zero tokens and zero hallucination risk, while preserving conflict markers for genuinely semantic conflicts:
    ```bash
    weavr --headless --strategy ast --partial
    ```
@@ -26,7 +26,7 @@ weavr treats merge conflicts as explicit, hash-guarded domain objects rather tha
 ## Why weavr?
 
 - **Agent-first, zero-HTTP by default** — Works with Claude Code, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, or any script with zero LLM API keys or HTTP dependencies in default and release binaries
-- **AST-aware by default** — Built-in structural merging (`ast-all`) for Rust (`syn`), C#, TypeScript, and Go (`tree-sitter`) with automatic graceful fallback to text
+- **AST-aware by default** — Built-in structural merging (`ast-all`) for Rust (`syn`), C#, TypeScript, Go (`tree-sitter`), TOML (`Cargo.toml`), and JSON (`package.json`) with automatic graceful fallback to text
 - **Explicit, hash-guarded resolutions** — Every hunk carries a deterministic `content_hash`; stale proposals are flagged and never silently applied
 - **Native Git and Jujutsu (`jj`)** — Parses Git 2-way, Git diff3, `jj` snapshot, and `jj` diff conflict markers and integrates as a merge driver/tool
 - **Terminal-first TUI** — Three-pane Ratatui merge view with Vim-style bindings, syntax highlighting, word-level diff, inline/`$EDITOR` editing, undo/redo, and 19 built-in themes
@@ -42,7 +42,7 @@ Download a prebuilt archive for Linux (`x86_64` glibc/musl, `aarch64`), macOS (A
 Requires Rust 1.99+ (and a C compiler for the default `tree-sitter` grammars; see [Installation](docs/installation.md) for pure-Rust builds):
 
 ```bash
-# Default install: Jujutsu (jj) + all AST mergers (Rust, C#, TypeScript, Go)
+# Default install: Jujutsu (jj) + all AST mergers (Rust, C#, TypeScript, Go, TOML, JSON)
 cargo install weavr-cli
 
 # Include the optional stdio MCP server (`weavr mcp`, zero extra dependencies)
@@ -98,7 +98,7 @@ See [Installation & quick start](docs/installation.md) for custom builds, merge-
 | TUI & Proposal Review | Three-pane merge view, `--proposals` ghost text, rationale overlay, inline editing, syntax highlighting | [TUI guide](docs/tui.md) |
 | CLI & Headless Mode | `inspect`, `resolve`, `--check`, `--headless --strategy ast --partial`, `merge-driver`, `mcp` | [CLI reference](docs/cli.md) |
 | Agent-First AI Workflow | Portable `SKILL.md`, hash-guarded manifests, optional `weavr mcp`, plus optional legacy direct API providers | [AI integration](docs/ai.md) |
-| AST Merge | Language-aware structural merging for Rust, C#, TypeScript, and Go (enabled by default) | [AST merge](docs/ast-merge.md) |
+| AST Merge | Language-aware structural merging for Rust, C#, TypeScript, Go, TOML, and JSON (enabled by default) | [AST merge](docs/ast-merge.md) |
 | Git + Jujutsu (`jj`) | Native conflict parsing and merge driver/tool setup for Git and `jj` | [VCS integration](docs/vcs.md) |
 | Themes | 19 built-in themes + custom inline TOML themes | [Themes](docs/themes.md) |
 | Configuration | Layered TOML config (user XDG, `.weavr.toml`, `--config`, CLI flags) | [Configuration](docs/configuration.md) |
@@ -108,11 +108,13 @@ See [Installation & quick start](docs/installation.md) for custom builds, merge-
 | Flag | Description |
 |------|-------------|
 | `jj` | Jujutsu VCS support *(default)* |
-| `ast-all` | All AST languages: Rust, C#, TypeScript, Go *(default)* |
-| `ast-rust` | Rust AST merge (`syn`) |
+| `ast-all` | All AST languages & manifests: Rust, C#, TypeScript, Go, TOML, JSON *(default)* |
+| `ast-rust` | Rust AST merge (`syn`: imports, items, impl/struct/enum/match/literal) |
 | `ast-csharp` | C# AST merge (`tree-sitter`) |
 | `ast-typescript` | TypeScript AST merge (`tree-sitter`) |
 | `ast-go` | Go AST merge (`tree-sitter`) |
+| `ast-toml` | TOML manifest/config structural merge (pure Rust, zero C deps) |
+| `ast-json` | JSON manifest/config structural merge (pure Rust, zero C deps) |
 | `mcp` | Optional stdio MCP server (`weavr mcp`, zero extra dependencies; included in prebuilt releases) |
 | `ai-claude` | Claude direct API provider *(optional, legacy)* |
 | `ai-openai` | OpenAI direct API provider *(optional, legacy)* |
@@ -120,8 +122,8 @@ See [Installation & quick start](docs/installation.md) for custom builds, merge-
 | `ai-all` | All direct API providers *(optional, legacy)* |
 
 ```bash
-# Minimal pure-Rust install with only Rust AST support
-cargo install weavr-cli --no-default-features --features jj,ast-rust
+# Minimal pure-Rust install with Rust, TOML, and JSON structural mergers (no C compiler needed)
+cargo install weavr-cli --no-default-features --features jj,ast-rust,ast-toml,ast-json
 ```
 
 ## Documentation

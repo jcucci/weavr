@@ -32,7 +32,9 @@ ast-rust = ["ast", "weavr-ast/rust"]
 ast-csharp = ["ast", "weavr-ast/csharp"]
 ast-typescript = ["ast", "weavr-ast/typescript"]
 ast-go = ["ast", "weavr-ast/go"]
-ast-all = ["ast-rust", "ast-csharp", "ast-typescript", "ast-go"]
+ast-toml = ["ast", "weavr-ast/toml"]
+ast-json = ["ast", "weavr-ast/json"]
+ast-all = ["ast-rust", "ast-csharp", "ast-typescript", "ast-go", "ast-toml", "ast-json"]
 # Optional stdio MCP server (`weavr mcp`) with zero extra dependencies
 mcp = []
 

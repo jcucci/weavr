@@ -90,13 +90,10 @@ pub(super) fn merge_two_way(
                 // Identical — keep once
                 merged.push(item.clone());
             } else {
-                // Try impl merge
-                match impl_merge::try_merge_matching_items(item, right_item) {
-                    Some(merged_item) => {
-                        if let Item::Impl(ref li) = item {
-                            descriptions
-                                .push(format!("Merged impl {}", impl_merge::impl_description(li)));
-                        }
+                // Try intra-item merge (impl, struct, enum)
+                match impl_merge::try_merge_matching_items(None, item, right_item) {
+                    Some((merged_item, desc)) => {
+                        descriptions.push(desc);
                         has_impl_disjoint = true;
                         merged.push(merged_item);
                     }
@@ -218,7 +215,14 @@ pub(super) fn merge_three_way(
         match (in_base, in_left, in_right) {
             // In all three — check for modifications
             (Some(b), Some(l), Some(r)) => {
-                if !merge_three_present(b, l, r, &mut merged, &mut has_impl_disjoint) {
+                if !merge_three_present(
+                    b,
+                    l,
+                    r,
+                    &mut merged,
+                    &mut descriptions,
+                    &mut has_impl_disjoint,
+                ) {
                     return Ok(None);
                 }
             }
@@ -244,8 +248,9 @@ pub(super) fn merge_three_way(
                 if tokens_equal(*l, *r) {
                     merged.push((*l).clone());
                 } else {
-                    match impl_merge::try_merge_matching_items(l, r) {
-                        Some(merged_item) => {
+                    match impl_merge::try_merge_matching_items(None, l, r) {
+                        Some((merged_item, desc)) => {
+                            descriptions.push(desc);
                             has_impl_disjoint = true;
                             merged.push(merged_item);
                         }
@@ -284,6 +289,7 @@ fn merge_three_present(
     l: &Item,
     r: &Item,
     merged: &mut Vec<Item>,
+    descriptions: &mut Vec<String>,
     has_impl_disjoint: &mut bool,
 ) -> bool {
     let left_changed = !tokens_equal(b, l);
@@ -303,10 +309,13 @@ fn merge_three_present(
             merged.push(r.clone());
         }
         (true, true) => {
-            // Both modified — try impl merge
+            // Both modified — try intra-item merge (impl, struct, enum)
             if tokens_equal(l, r) {
                 merged.push(l.clone());
-            } else if let Some(merged_item) = impl_merge::try_merge_matching_items(l, r) {
+            } else if let Some((merged_item, desc)) =
+                impl_merge::try_merge_matching_items(Some(b), l, r)
+            {
+                descriptions.push(desc);
                 *has_impl_disjoint = true;
                 merged.push(merged_item);
             } else {

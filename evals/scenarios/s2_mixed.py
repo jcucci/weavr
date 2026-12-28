@@ -1,4 +1,4 @@
-"""S2 — Mixed AST + semantic scenario (Git, 5 Rust files, 12 hunks: 8 AST + 4 semantic)."""
+"""S2 — Mixed AST + semantic scenario (Git, 5 Rust files, 12 hunks: 11 AST + 1 semantic)."""
 
 from __future__ import annotations
 
@@ -875,7 +875,7 @@ def build_s2() -> ScenarioSpec:
     return ScenarioSpec(
         scenario_id="S2",
         name="mixed-ast-semantic",
-        description="5-file mixed Rust crate: 8 AST-resolvable structural hunks + 4 semantic hunks",
+        description="5-file mixed Rust crate: 11 AST-resolvable structural hunks + 1 semantic hunk",
         vcs="git",
         mode="resolve",
         crate_name="weavr_eval_s2",
@@ -913,10 +913,10 @@ def build_s2() -> ScenarioSpec:
         left_commit_msg="feat(left): enforce per-client rate_limit_rps and retryable RateLimited error",
         right_commit_msg="feat(right): enforce max_payload_bytes and terminal QuotaExceeded error",
         expected_files=[
-            FileExpectation("src/error.rs", "rust", "git", 2, 1, 1),
-            FileExpectation("src/config.rs", "rust", "git", 3, 2, 1),
+            FileExpectation("src/error.rs", "rust", "git", 2, 2, 0),
+            FileExpectation("src/config.rs", "rust", "git", 3, 3, 0),
             FileExpectation("src/handler.rs", "rust", "git", 3, 2, 1),
-            FileExpectation("src/retry.rs", "rust", "git", 2, 1, 1),
+            FileExpectation("src/retry.rs", "rust", "git", 2, 2, 0),
             FileExpectation("src/store.rs", "rust", "git", 2, 2, 0),
         ],
         acceptance_tests_rs=ACCEPTANCE_TESTS_RS,

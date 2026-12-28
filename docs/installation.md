@@ -13,7 +13,7 @@ Download a prebuilt archive for your platform from [GitHub Releases](https://git
 | macOS (Intel) | `weavr-vX.Y.Z-x86_64-apple-darwin.tar.gz` |
 | Windows (x86_64) | `weavr-vX.Y.Z-x86_64-pc-windows-msvc.zip` |
 
-Prebuilt release binaries include Jujutsu (`jj`) support, all AST language mergers (`ast-all`: Rust, C#, TypeScript, Go), the full agent-first workflow (`inspect`, `resolve`, `--proposals`), and the optional stdio MCP server (`weavr mcp`) — with zero HTTP or LLM API dependencies.
+Prebuilt release binaries include Jujutsu (`jj`) support, all AST & manifest mergers (`ast-all`: Rust, C#, TypeScript, Go, TOML, JSON), the full agent-first workflow (`inspect`, `resolve`, `--proposals`), and the optional stdio MCP server (`weavr mcp`) — with zero HTTP or LLM API dependencies.
 
 ```bash
 # Example (Linux x86_64) — verify checksum and extract onto your PATH
@@ -28,7 +28,7 @@ install -m 755 weavr ~/.local/bin/weavr
 ### Prerequisites
 
 - Rust 1.99 or later (install via [rustup](https://rustup.rs/))
-- A C compiler (`cc`/`gcc`/`clang`, or MSVC Build Tools on Windows) for the default `tree-sitter` AST grammars (`ast-csharp`, `ast-typescript`, `ast-go`). For a pure-Rust build with no C compiler required, use `--no-default-features --features jj,ast-rust`.
+- A C compiler (`cc`/`gcc`/`clang`, or MSVC Build Tools on Windows) for the default `tree-sitter` AST grammars (`ast-csharp`, `ast-typescript`, `ast-go`). For a pure-Rust build with no C compiler required, use `--no-default-features --features jj,ast-rust,ast-toml,ast-json`.
 
 Default source installation includes `jj` and `ast-all` with zero HTTP or LLM API dependencies:
 
