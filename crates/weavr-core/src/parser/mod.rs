@@ -33,6 +33,9 @@ pub struct ParsedConflict {
     /// The conflict marker format detected in the file.
     #[serde(default)]
     pub format: Option<ConflictFormat>,
+    /// Whether the original input ended with a trailing newline (`\n`).
+    #[serde(default)]
+    pub trailing_newline: bool,
 }
 
 /// Parses conflict markers from file content.

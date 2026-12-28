@@ -6,12 +6,13 @@ use weavr_core::{detect_language, MergeSession};
 
 use crate::cli::InspectArgs;
 use crate::config::WeavrConfig;
-use crate::discovery;
+use crate::discovery::{self, ResolvedTarget};
 use crate::error::{exit_codes, CliError};
 use crate::headless::{AstAttempt, AstHandle};
 use crate::output::{
     self, JsonAstPreview, JsonInspectContext, JsonInspectFile, JsonInspectHunk, JsonInspectOutput,
 };
+use crate::service::{self, AstMergeOptions, HeadlessOutcome};
 
 /// Builds a deterministic AST merge preview for a single hunk.
 fn build_ast_preview(
@@ -35,6 +36,131 @@ fn build_ast_preview(
             reason: Some(reason),
         },
     }
+}
+
+/// Parses raw file content into a structured [`JsonInspectFile`].
+fn inspect_content(
+    content: &str,
+    display_path: &Path,
+    context_lines: usize,
+    include_ast_preview: bool,
+    ast_handle: &AstHandle<'_>,
+) -> Result<JsonInspectFile, CliError> {
+    let session = MergeSession::from_conflicted_with_context(
+        content,
+        display_path.to_path_buf(),
+        context_lines,
+    )?;
+    let language = detect_language(display_path).display_name().to_string();
+    let format = session.format().map(|f| f.as_str().to_string());
+
+    let hunks: Vec<JsonInspectHunk> = session
+        .hunks()
+        .iter()
+        .map(|h| {
+            let ast_preview = if include_ast_preview {
+                Some(build_ast_preview(h, display_path, ast_handle))
+            } else {
+                None
+            };
+            JsonInspectHunk {
+                id: h.id.0,
+                content_hash: h.content_hash_hex(),
+                left: h.left.text.clone(),
+                right: h.right.text.clone(),
+                base: h.base.as_ref().map(|b| b.text.clone()),
+                context: JsonInspectContext {
+                    before: h.context.before.clone(),
+                    after: h.context.after.clone(),
+                    start_line_left: h.context.start_line_left,
+                    start_line_right: h.context.start_line_right,
+                },
+                ast_preview,
+            }
+        })
+        .collect();
+
+    Ok(JsonInspectFile {
+        file: display_path.to_path_buf(),
+        language,
+        format,
+        hunks,
+    })
+}
+
+/// Re-parses remaining conflicted files after a headless partial pass, emitting
+/// freshly re-indexed hunk IDs, `content_hash`es, and context lines.
+///
+/// When `dry_run` is `false`, each remaining file is read from disk so returned
+/// hashes and hunk IDs are guaranteed to match the post-AST on-disk state. When
+/// `dry_run` is `true`, each remaining file is parsed from its simulated
+/// in-memory post-AST output.
+pub(crate) fn inspect_remaining_after_headless(
+    targets: &[ResolvedTarget],
+    outcome: &HeadlessOutcome,
+    dry_run: bool,
+    context_lines: usize,
+    include_ast_preview: bool,
+    config: Option<&WeavrConfig>,
+) -> Result<Vec<JsonInspectFile>, CliError> {
+    #[cfg(feature = "ast")]
+    let ast_strategy_obj;
+    #[cfg(feature = "ast")]
+    let ast_handle = if include_ast_preview {
+        if let Some(cfg) = config {
+            if cfg.ast.enabled {
+                ast_strategy_obj = crate::tui::build_ast_strategy(&cfg.ast);
+                AstHandle::some(&ast_strategy_obj)
+            } else {
+                AstHandle::disabled()
+            }
+        } else {
+            AstHandle::none()
+        }
+    } else {
+        AstHandle::none()
+    };
+    #[cfg(not(feature = "ast"))]
+    let ast_handle = AstHandle::none();
+    #[cfg(not(feature = "ast"))]
+    let _ = config;
+
+    let mut remaining = Vec::new();
+    for (target, result) in targets.iter().zip(outcome.files.iter()) {
+        if !result.is_partial() {
+            continue;
+        }
+        let inspected = if dry_run {
+            inspect_content(
+                &result.output,
+                &target.display_path,
+                context_lines,
+                include_ast_preview,
+                &ast_handle,
+            )?
+        } else {
+            let disk_content = std::fs::read_to_string(&target.read_path).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    CliError::FileNotFound(target.display_path.clone())
+                } else {
+                    CliError::Io(e)
+                }
+            })?;
+            inspect_content(
+                &disk_content,
+                &target.display_path,
+                context_lines,
+                include_ast_preview,
+                &ast_handle,
+            )?
+        };
+
+        if !inspected.hunks.is_empty() {
+            remaining.push(inspected);
+        }
+    }
+
+    Ok(remaining)
 }
 
 /// Inspects the resolved files and builds the structured JSON output.
@@ -76,55 +202,55 @@ pub(crate) fn inspect_files(
                 CliError::Io(e)
             }
         })?;
-        let session = MergeSession::from_conflicted_with_context(
+        files.push(inspect_content(
             &content,
-            target.display_path.clone(),
+            &target.display_path,
             args.context_lines,
-        )?;
-        let language = detect_language(&target.display_path)
-            .display_name()
-            .to_string();
-        let format = session.format().map(|f| f.as_str().to_string());
-
-        let hunks: Vec<JsonInspectHunk> = session
-            .hunks()
-            .iter()
-            .map(|h| {
-                let ast_preview = if args.include_ast_preview {
-                    Some(build_ast_preview(h, &target.display_path, &ast_handle))
-                } else {
-                    None
-                };
-                JsonInspectHunk {
-                    id: h.id.0,
-                    content_hash: h.content_hash_hex(),
-                    left: h.left.text.clone(),
-                    right: h.right.text.clone(),
-                    base: h.base.as_ref().map(|b| b.text.clone()),
-                    context: JsonInspectContext {
-                        before: h.context.before.clone(),
-                        after: h.context.after.clone(),
-                        start_line_left: h.context.start_line_left,
-                        start_line_right: h.context.start_line_right,
-                    },
-                    ast_preview,
-                }
-            })
-            .collect();
-
-        files.push(JsonInspectFile {
-            file: target.display_path.clone(),
-            language,
-            format,
-            hunks,
-        });
+            args.include_ast_preview,
+            &ast_handle,
+        )?);
     }
 
-    Ok(JsonInspectOutput { files })
+    Ok(JsonInspectOutput {
+        ast_merge: None,
+        files,
+    })
 }
 
 /// Runs the `inspect` subcommand.
 pub fn run(args: &InspectArgs, config: Option<&WeavrConfig>) -> Result<i32, CliError> {
+    if args.apply_ast {
+        let fallback_cfg;
+        let cfg = if let Some(c) = config {
+            c
+        } else {
+            fallback_cfg = WeavrConfig::from_raw(&crate::config::RawConfig::default())?;
+            &fallback_cfg
+        };
+        let outcome = service::ast_merge_and_inspect(
+            &AstMergeOptions {
+                files: &args.files,
+                vcs: args.vcs,
+                dry_run: args.dry_run,
+                partial: true,
+                auto_stage: args.auto_stage && !args.no_stage,
+                inspect_remaining: true,
+                context_lines: args.context_lines,
+                include_ast_preview: args.include_ast_preview,
+            },
+            cfg,
+        )?;
+        for warning in &outcome.headless.warnings {
+            eprintln!("{warning}");
+        }
+        let output_data = JsonInspectOutput {
+            ast_merge: Some(outcome.headless.json),
+            files: outcome.remaining_files.unwrap_or_default(),
+        };
+        output::print_json(&output_data)?;
+        return Ok(exit_codes::SUCCESS);
+    }
+
     let output_data = inspect_files(args, config)?;
     output::print_json(&output_data)?;
     Ok(exit_codes::SUCCESS)
@@ -149,6 +275,10 @@ mod tests {
             vcs: VcsChoice::Auto,
             context_lines: weavr_core::DEFAULT_CONTEXT_LINES,
             include_ast_preview: false,
+            apply_ast: false,
+            dry_run: false,
+            auto_stage: false,
+            no_stage: false,
         }
     }
 
