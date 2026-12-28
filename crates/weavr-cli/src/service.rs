@@ -18,11 +18,13 @@ use crate::config::WeavrConfig;
 use crate::discovery::{self, ResolvedTarget};
 use crate::error::CliError;
 use crate::headless::{self, AmbiguityPolicy, HeadlessResult};
-#[cfg(any(feature = "mcp", test))]
 use crate::inspect;
 #[cfg(any(feature = "mcp", test))]
-use crate::output::{JsonCheckOutput, JsonInspectOutput};
-use crate::output::{JsonHeadlessFile, JsonHeadlessOutput, JsonHunkResult, JsonListOutput};
+use crate::output::JsonInspectOutput;
+use crate::output::{
+    JsonCheckOutput, JsonHeadlessFile, JsonHeadlessOutput, JsonHunkResult, JsonInspectFile,
+    JsonListOutput,
+};
 use crate::resolve;
 
 /// Result of checking one or more files for conflict markers.
@@ -38,7 +40,6 @@ impl CheckSummary {
     }
 
     /// Converts this summary into the structured JSON output type.
-    #[cfg(any(feature = "mcp", test))]
     #[must_use]
     pub fn to_json(&self) -> JsonCheckOutput {
         check::to_json_output(&self.results)
@@ -62,6 +63,23 @@ pub(crate) fn check_conflicts(files: &[PathBuf], vcs: VcsChoice) -> Result<Check
         .map(|t| check::check_file_at(&t.read_path, &t.display_path))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(CheckSummary { results })
+}
+
+/// Checks the active VCS repository for any remaining conflict markers after
+/// applying resolutions. Returns `Ok(None)` when not inside a VCS repository,
+/// and filters `files` to entries that still contain conflict markers.
+pub(crate) fn check_remaining_repo_conflicts(
+    vcs: VcsChoice,
+) -> Result<Option<JsonCheckOutput>, CliError> {
+    match check_conflicts(&[], vcs) {
+        Ok(summary) => {
+            let mut json = summary.to_json();
+            json.files.retain(|f| f.conflict_count > 0);
+            Ok(Some(json))
+        }
+        Err(CliError::Vcs(weavr_vcs::VcsError::NotInRepo)) => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 /// Inspects explicit files or VCS-discovered conflicted files and returns structured JSON data.
@@ -222,42 +240,78 @@ pub(crate) fn run_headless_targets(
     })
 }
 
-/// Runs the deterministic AST pre-pass over explicit or VCS-discovered conflicted files.
-#[cfg(feature = "mcp")]
-pub(crate) fn ast_merge_conflicts(
-    files: &[PathBuf],
-    vcs: VcsChoice,
-    dry_run: bool,
-    partial: bool,
-    auto_stage: bool,
+/// Options controlling re-inspection of remaining hunks after an AST pre-pass.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RemainingInspectOptions {
+    pub context_lines: usize,
+    pub include_ast_preview: bool,
+}
+
+/// Options for running the compound AST pre-pass + remaining-hunk inspection workflow.
+pub(crate) struct AstMergeOptions<'a> {
+    pub files: &'a [PathBuf],
+    pub vcs: VcsChoice,
+    pub dry_run: bool,
+    pub partial: bool,
+    pub auto_stage: bool,
+    pub inspect_remaining: Option<RemainingInspectOptions>,
+}
+
+/// Outcome of the compound AST pre-pass + optional remaining-hunk inspection.
+pub(crate) struct AstMergeOutcome {
+    pub headless: HeadlessOutcome,
+    pub remaining_files: Option<Vec<JsonInspectFile>>,
+}
+
+/// Runs the deterministic AST pre-pass over explicit or VCS-discovered conflicted files,
+/// optionally re-parsing remaining conflicted files with fresh hunk IDs, hashes, and context.
+pub(crate) fn ast_merge_and_inspect(
+    options: &AstMergeOptions<'_>,
     config: &WeavrConfig,
-) -> Result<HeadlessOutcome, CliError> {
-    let targets = discovery::resolve_target_paths(files, vcs)?;
-    let backend = if auto_stage && !dry_run {
-        discovery::discover_backend(vcs)
+) -> Result<AstMergeOutcome, CliError> {
+    let targets = discovery::resolve_target_paths(options.files, options.vcs)?;
+    let backend = if options.auto_stage && !options.dry_run {
+        discovery::discover_backend(options.vcs)
     } else {
         None
     };
 
-    let options = HeadlessRunOptions {
+    let run_options = HeadlessRunOptions {
         strategy: Strategy::Ast,
         dedupe: false,
-        dry_run,
-        auto_stage,
-        ambiguity: if partial {
+        dry_run: options.dry_run,
+        auto_stage: options.auto_stage,
+        ambiguity: if options.partial {
             AmbiguityPolicy::PreserveMarkers
         } else {
             AmbiguityPolicy::Fail
         },
     };
 
-    let mut outcome = run_headless_targets(&targets, &options, config, backend.as_deref())?;
-    if auto_stage && !dry_run && backend.is_none() && !targets.is_empty() {
-        outcome
+    let mut headless = run_headless_targets(&targets, &run_options, config, backend.as_deref())?;
+    if options.auto_stage && !options.dry_run && backend.is_none() && !targets.is_empty() {
+        headless
             .warnings
             .push("weavr: VCS backend not found, staging disabled".into());
     }
-    Ok(outcome)
+
+    let remaining_files = if let Some(inspect_opts) = options.inspect_remaining {
+        Some(inspect::inspect_remaining_after_headless(
+            &targets,
+            &headless,
+            options.dry_run,
+            inspect_opts.context_lines,
+            inspect_opts.include_ast_preview,
+            Some(config),
+        )?)
+    } else {
+        None
+    };
+
+    Ok(AstMergeOutcome {
+        headless,
+        remaining_files,
+    })
 }
 
 #[cfg(test)]
@@ -304,6 +358,10 @@ mod tests {
                 vcs: VcsChoice::Auto,
                 context_lines: 3,
                 include_ast_preview: false,
+                apply_ast: false,
+                dry_run: false,
+                auto_stage: false,
+                no_stage: false,
             },
             None,
         )

@@ -115,15 +115,14 @@ fn run(cli: &Cli) -> Result<i32, CliError> {
                 return init::run(args);
             }
             cli::Command::Inspect(args) => {
-                #[cfg(feature = "ast")]
-                let cfg = if args.include_ast_preview {
+                let needs_config =
+                    args.apply_ast || (cfg!(feature = "ast") && args.include_ast_preview);
+                let cfg = if needs_config {
                     let raw_config = config::load_config(cli.config.as_deref())?;
                     Some(WeavrConfig::from_raw(&raw_config)?)
                 } else {
                     None
                 };
-                #[cfg(not(feature = "ast"))]
-                let cfg: Option<WeavrConfig> = None;
                 return inspect::run(args, cfg.as_ref());
             }
             cli::Command::Resolve(args) => {

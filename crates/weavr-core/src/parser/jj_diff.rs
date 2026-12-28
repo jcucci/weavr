@@ -381,6 +381,7 @@ pub(super) fn parse_jj_diff_markers(
         hunks,
         segments,
         format,
+        trailing_newline: content.ends_with('\n'),
     })
 }
 

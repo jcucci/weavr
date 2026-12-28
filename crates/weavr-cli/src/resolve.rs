@@ -658,10 +658,23 @@ pub(crate) fn apply_resolutions(
         });
     }
 
+    let remaining_repo_conflicts = if options.dry_run {
+        None
+    } else {
+        match crate::service::check_remaining_repo_conflicts(options.vcs) {
+            Ok(remaining) => remaining,
+            Err(e) => {
+                warnings.push(format!("weavr: post-resolve conflict check failed: {e}"));
+                None
+            }
+        }
+    };
+
     Ok(ResolveOutcome {
         files: resolved_files,
         json: JsonResolveOutput {
             results: json_results,
+            remaining_repo_conflicts,
         },
         any_unresolved,
         staged_paths,

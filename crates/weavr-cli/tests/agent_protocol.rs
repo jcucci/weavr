@@ -39,42 +39,42 @@ export const value = \"right\";
 const footer = true;
 ";
 
+fn run_git_ok(dir: &Path, args: &[&str]) {
+    let out = StdCommand::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 fn init_git_repo_with_conflict() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let run_git = |args: &[&str]| {
-        let out = StdCommand::new("git")
-            .args(args)
-            .current_dir(dir.path())
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-
-    run_git(&["init", "-q", "-b", "main"]);
+    run_git_ok(dir.path(), &["init", "-q", "-b", "main"]);
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/a.rs"), "fn a() { 0 }\n").unwrap();
     std::fs::write(dir.path().join("src/b.ts"), "export const b = 0;\n").unwrap();
-    run_git(&["add", "."]);
-    run_git(&["commit", "-q", "-m", "base"]);
+    run_git_ok(dir.path(), &["add", "."]);
+    run_git_ok(dir.path(), &["commit", "-q", "-m", "base"]);
 
-    run_git(&["checkout", "-q", "-b", "feature"]);
+    run_git_ok(dir.path(), &["checkout", "-q", "-b", "feature"]);
     std::fs::write(dir.path().join("src/a.rs"), "fn a() { 2 }\n").unwrap();
     std::fs::write(dir.path().join("src/b.ts"), "export const b = 2;\n").unwrap();
-    run_git(&["commit", "-q", "-am", "feature"]);
+    run_git_ok(dir.path(), &["commit", "-q", "-am", "feature"]);
 
-    run_git(&["checkout", "-q", "main"]);
+    run_git_ok(dir.path(), &["checkout", "-q", "main"]);
     std::fs::write(dir.path().join("src/a.rs"), "fn a() { 1 }\n").unwrap();
     std::fs::write(dir.path().join("src/b.ts"), "export const b = 1;\n").unwrap();
-    run_git(&["commit", "-q", "-am", "main"]);
+    run_git_ok(dir.path(), &["commit", "-q", "-am", "main"]);
 
     // Merge fails with conflicts in both src/a.rs and src/b.ts
     let merge = StdCommand::new("git")
@@ -971,4 +971,423 @@ fn proposals_warns_on_stale_hash_without_modifying_file() {
         "expected stale warning on stderr, got: {stderr}"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), RUST_CONFLICT_A);
+}
+
+// =========================================================================
+// Compound `inspect --apply-ast` & post-resolve `remaining_repo_conflicts`
+// =========================================================================
+
+#[cfg(feature = "ast-rust")]
+fn write_mixed_ast_tree(dir: &Path, extra_use: Option<&str>, label: &str) {
+    let extra = extra_use.map_or(String::new(), |u| format!("use {u};\n"));
+    std::fs::write(
+        dir.join("src/imports.rs"),
+        format!("use std::collections::HashMap;\n{extra}\npub fn keep() {{}}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/mixed.rs"),
+        format!(
+            "use std::collections::HashMap;\n{extra}\nfn pad1() {{}}\nfn pad2() {{}}\nfn pad3() {{}}\nfn pad4() {{}}\npub fn greet() -> &'static str {{\n    \"{label}\"\n}}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/semantic.ts"),
+        format!("export function getLabel(): string {{\n  return \"{label}\";\n}}\n"),
+    )
+    .unwrap();
+}
+
+#[cfg(feature = "ast-rust")]
+fn init_git_repo_with_mixed_ast_conflicts() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    run_git_ok(dir.path(), &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    write_mixed_ast_tree(dir.path(), None, "base");
+    run_git_ok(dir.path(), &["add", "."]);
+    run_git_ok(dir.path(), &["commit", "-q", "-m", "base"]);
+
+    run_git_ok(dir.path(), &["checkout", "-q", "-b", "feature"]);
+    write_mixed_ast_tree(dir.path(), Some("std::path::PathBuf"), "feature");
+    run_git_ok(dir.path(), &["commit", "-q", "-am", "feature"]);
+
+    run_git_ok(dir.path(), &["checkout", "-q", "main"]);
+    write_mixed_ast_tree(dir.path(), Some("std::io"), "main");
+    run_git_ok(dir.path(), &["commit", "-q", "-am", "main"]);
+
+    let merge = StdCommand::new("git")
+        .args(["merge", "feature"])
+        .current_dir(dir.path())
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "expected merge conflict");
+    dir
+}
+
+#[cfg(feature = "ast-rust")]
+fn git_porcelain_status(dir: &Path, path: &str) -> String {
+    let out = StdCommand::new("git")
+        .args(["status", "--porcelain", path])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[cfg(feature = "ast-rust")]
+fn build_right_manifest(remaining_files: &[Value]) -> Value {
+    let files: Vec<Value> = remaining_files
+        .iter()
+        .map(|f| {
+            json!({
+                "path": f["file"],
+                "resolutions": [{
+                    "hunk_id": f["hunks"][0]["id"],
+                    "expected_hash": f["hunks"][0]["content_hash"],
+                    "strategy": "right"
+                }]
+            })
+        })
+        .collect();
+    json!({ "version": 1, "files": files })
+}
+
+#[cfg(feature = "ast-rust")]
+#[test]
+fn compound_inspect_apply_ast_git_two_turn_workflow_and_no_stage() {
+    let dir = init_git_repo_with_mixed_ast_conflicts();
+    std::fs::write(dir.path().join(".weavr.toml"), "[git]\nauto_stage = true\n").unwrap();
+
+    // Turn 1: compound discovery + AST partial pass + re-indexed remaining inspection
+    let output = weavr_cmd()
+        .args([
+            "inspect",
+            "--apply-ast",
+            "--no-stage",
+            "--context-lines",
+            "8",
+            "--vcs",
+            "git",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let json: Value = serde_json::from_slice(&output.stdout).expect("valid JSON");
+    let ast_results = json["ast_merge"]["results"].as_array().unwrap();
+    let find_ast = |p: &str| {
+        ast_results
+            .iter()
+            .find(|r| r["path"].as_str().unwrap().replace('\\', "/") == p)
+            .unwrap()
+    };
+    assert_eq!(find_ast("src/imports.rs")["hunks_resolved"], 1);
+    assert_eq!(find_ast("src/imports.rs")["unresolved_hunks"], json!([]));
+    assert_eq!(find_ast("src/mixed.rs")["hunks_resolved"], 1);
+    assert_eq!(find_ast("src/mixed.rs")["unresolved_hunks"], json!([1]));
+    assert_eq!(find_ast("src/semantic.ts")["hunks_resolved"], 0);
+    assert_eq!(find_ast("src/semantic.ts")["written"], false);
+
+    // Fully AST-resolved file omitted; remaining files re-indexed from 0 matching disk
+    let remaining_files = json["files"].as_array().unwrap();
+    assert_eq!(remaining_files.len(), 2);
+    let mixed = remaining_files
+        .iter()
+        .find(|f| f["file"].as_str().unwrap().replace('\\', "/") == "src/mixed.rs")
+        .unwrap();
+    assert_eq!(mixed["hunks"][0]["id"], 0);
+
+    let fresh = weavr_cmd()
+        .args(["inspect", "--context-lines", "8", "src/mixed.rs"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let fresh_json: Value = serde_json::from_slice(&fresh.stdout).unwrap();
+    assert_eq!(
+        mixed["hunks"][0]["content_hash"],
+        fresh_json["files"][0]["hunks"][0]["content_hash"]
+    );
+    assert!(std::fs::read_to_string(dir.path().join("src/imports.rs"))
+        .unwrap()
+        .ends_with('\n'));
+    assert!(git_porcelain_status(dir.path(), "src/imports.rs").starts_with("UU"));
+
+    // Turn 2: feed compound inspect hashes straight into `weavr resolve`
+    let resolve_json = run_resolve_json(
+        dir.path(),
+        &["--fail-on-ambiguous"],
+        &build_right_manifest(remaining_files),
+    );
+    assert_eq!(
+        resolve_json["remaining_repo_conflicts"]["total_conflicts"],
+        0
+    );
+    assert_eq!(resolve_json["remaining_repo_conflicts"]["files"], json!([]));
+    assert!(std::fs::read_to_string(dir.path().join("src/mixed.rs"))
+        .unwrap()
+        .ends_with('\n'));
+    assert!(std::fs::read_to_string(dir.path().join("src/semantic.ts"))
+        .unwrap()
+        .ends_with('\n'));
+}
+
+#[cfg(feature = "ast-rust")]
+#[test]
+fn compound_inspect_apply_ast_dry_run_and_auto_stage_in_git() {
+    let dir = init_git_repo_with_mixed_ast_conflicts();
+    let imports_before = std::fs::read_to_string(dir.path().join("src/imports.rs")).unwrap();
+    let mixed_before = std::fs::read_to_string(dir.path().join("src/mixed.rs")).unwrap();
+
+    // 1. --dry-run previews AST merge and simulated remaining hunks without writing disk
+    let dry_out = weavr_cmd()
+        .args(["inspect", "--apply-ast", "--dry-run", "--vcs", "git"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(dry_out.status.success());
+    let dry_json: Value = serde_json::from_slice(&dry_out.stdout).unwrap();
+    for r in dry_json["ast_merge"]["results"].as_array().unwrap() {
+        assert_eq!(r["written"], false);
+    }
+    let dry_remaining = dry_json["files"].as_array().unwrap();
+    assert_eq!(dry_remaining.len(), 2);
+    let dry_mixed = dry_remaining
+        .iter()
+        .find(|f| f["file"].as_str().unwrap().replace('\\', "/") == "src/mixed.rs")
+        .unwrap();
+    assert_eq!(dry_mixed["hunks"].as_array().unwrap().len(), 1);
+    assert_eq!(dry_mixed["hunks"][0]["id"], 0);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("src/imports.rs")).unwrap(),
+        imports_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("src/mixed.rs")).unwrap(),
+        mixed_before
+    );
+
+    // 2. --auto-stage stages only fully AST-resolved files (src/imports.rs), not partial (src/mixed.rs)
+    let staged_out = weavr_cmd()
+        .args(["inspect", "--apply-ast", "--auto-stage", "--vcs", "git"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(staged_out.status.success());
+    assert!(!git_porcelain_status(dir.path(), "src/imports.rs").starts_with("UU"));
+    assert!(git_porcelain_status(dir.path(), "src/mixed.rs").starts_with("UU"));
+}
+
+fn run_resolve_json(dir: &Path, extra_args: &[&str], manifest: &Value) -> Value {
+    let mut args = vec![
+        "resolve",
+        "--vcs",
+        "git",
+        "--format=json",
+        "--resolutions",
+        "-",
+    ];
+    args.extend_from_slice(extra_args);
+    let out = weavr_cmd()
+        .args(args)
+        .current_dir(dir)
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn resolve_reports_partial_and_clean_remaining_repo_conflicts_and_omits_on_dry_run() {
+    let dir = init_git_repo_with_conflict();
+    let resolve_a = json!({
+        "version": 1,
+        "files": [{ "path": "src/a.rs", "resolutions": [{ "hunk_id": 0, "strategy": "left" }] }]
+    });
+    let resolve_b = json!({
+        "version": 1,
+        "files": [{ "path": "src/b.ts", "resolutions": [{ "hunk_id": 0, "strategy": "right" }] }]
+    });
+
+    // Dry-run omits remaining_repo_conflicts
+    let dry_json = run_resolve_json(dir.path(), &["--dry-run"], &resolve_a);
+    assert!(dry_json.get("remaining_repo_conflicts").is_none());
+
+    // Resolve only src/a.rs -> remaining_repo_conflicts reports src/b.ts only
+    let first_json = run_resolve_json(dir.path(), &[], &resolve_a);
+    assert_eq!(first_json["remaining_repo_conflicts"]["total_conflicts"], 1);
+    let rem = first_json["remaining_repo_conflicts"]["files"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rem.len(), 1);
+    assert_eq!(
+        rem[0]["path"].as_str().unwrap().replace('\\', "/"),
+        "src/b.ts"
+    );
+    assert_eq!(rem[0]["conflict_count"], 1);
+
+    // Resolve src/b.ts -> remaining_repo_conflicts reports 0 total and empty files
+    let second_json = run_resolve_json(dir.path(), &[], &resolve_b);
+    assert_eq!(
+        second_json["remaining_repo_conflicts"]["total_conflicts"],
+        0
+    );
+    assert_eq!(second_json["remaining_repo_conflicts"]["files"], json!([]));
+}
+
+#[cfg(all(feature = "jj", feature = "ast-rust"))]
+fn init_jj_repo_with_mixed_ast_conflict() -> Option<tempfile::TempDir> {
+    let jj_ok = StdCommand::new("jj")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !jj_ok {
+        return None;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let run_jj = |args: &[&str]| {
+        let out = StdCommand::new("jj")
+            .args(args)
+            .current_dir(dir.path())
+            .env("JJ_USER", "Test")
+            .env("JJ_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "jj {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run_jj(&["git", "init"]);
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    let lib_src = |extra: &str, label: &str| {
+        format!(
+            "use std::collections::HashMap;\n{extra}\nfn pad1() {{}}\nfn pad2() {{}}\nfn pad3() {{}}\nfn pad4() {{}}\npub fn greet() -> &'static str {{\n    \"{label}\"\n}}\n"
+        )
+    };
+    std::fs::write(dir.path().join("src/lib.rs"), lib_src("", "base")).unwrap();
+    run_jj(&["commit", "-m", "base"]);
+
+    std::fs::write(
+        dir.path().join("src/lib.rs"),
+        lib_src("use std::io;\n", "left"),
+    )
+    .unwrap();
+    run_jj(&["describe", "-m", "left"]);
+    run_jj(&["bookmark", "create", "left"]);
+
+    run_jj(&["new", "@-"]);
+    std::fs::write(
+        dir.path().join("src/lib.rs"),
+        lib_src("use std::path::PathBuf;\n", "right"),
+    )
+    .unwrap();
+    run_jj(&["describe", "-m", "right"]);
+    run_jj(&["bookmark", "create", "right"]);
+    run_jj(&["new", "left", "right"]);
+
+    Some(dir)
+}
+
+#[cfg(all(feature = "jj", feature = "ast-rust"))]
+#[test]
+fn compound_inspect_apply_ast_and_resolve_in_jj_repo() {
+    let Some(dir) = init_jj_repo_with_mixed_ast_conflict() else {
+        eprintln!("skipping: jj not available");
+        return;
+    };
+
+    let out = weavr_cmd()
+        .args([
+            "inspect",
+            "--apply-ast",
+            "--no-stage",
+            "--context-lines",
+            "8",
+            "--vcs",
+            "jj",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let json: Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    assert_eq!(json["ast_merge"]["results"][0]["hunks_resolved"], 1);
+    assert_eq!(
+        json["ast_merge"]["results"][0]["unresolved_hunks"],
+        json!([1])
+    );
+    let files = json["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["hunks"][0]["id"], 0);
+    let hash = files[0]["hunks"][0]["content_hash"].as_str().unwrap();
+
+    let disk = std::fs::read_to_string(dir.path().join("src/lib.rs")).unwrap();
+    assert!(
+        disk.ends_with('\n') && disk.contains("std::io") && disk.contains("std::path::PathBuf")
+    );
+
+    let manifest = json!({
+        "version": 1,
+        "files": [{
+            "path": files[0]["file"],
+            "resolutions": [{
+                "hunk_id": 0,
+                "expected_hash": hash,
+                "strategy": "manual",
+                "content": "    \"merged\""
+            }]
+        }]
+    });
+    let resolve_out = weavr_cmd()
+        .args([
+            "resolve",
+            "--vcs",
+            "jj",
+            "--fail-on-ambiguous",
+            "--format=json",
+            "--resolutions",
+            "-",
+        ])
+        .current_dir(dir.path())
+        .write_stdin(manifest.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        resolve_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&resolve_out.stderr)
+    );
+    let resolve_json: Value = serde_json::from_slice(&resolve_out.stdout).unwrap();
+    assert_eq!(
+        resolve_json["remaining_repo_conflicts"]["total_conflicts"],
+        0
+    );
+    assert_eq!(resolve_json["remaining_repo_conflicts"]["files"], json!([]));
+    assert!(std::fs::read_to_string(dir.path().join("src/lib.rs"))
+        .unwrap()
+        .ends_with('\n'));
 }

@@ -45,6 +45,8 @@ pub struct MergeSession {
     segments: Vec<Segment>,
     /// Detected conflict marker format, if any conflicts were found.
     format: Option<ConflictFormat>,
+    /// Whether the original conflicted file ended with a trailing newline (`\n`).
+    trailing_newline: bool,
     /// Current session state.
     state: MergeState,
     /// Applied resolutions.
@@ -67,6 +69,7 @@ impl MergeSession {
             hunks: Vec::new(),
             segments: Vec::new(),
             format: None,
+            trailing_newline: false,
             state: MergeState::Parsed,
             resolutions: HashMap::new(),
         })
@@ -122,6 +125,7 @@ impl MergeSession {
             hunks,
             segments,
             format,
+            trailing_newline,
             ..
         } = parse_conflict_markers_with_context(content, context_lines)?;
 
@@ -150,6 +154,7 @@ impl MergeSession {
             input,
             hunks,
             format,
+            trailing_newline,
             state,
             resolutions: HashMap::new(),
             segments,
@@ -561,6 +566,10 @@ impl MergeSession {
             }
         }
 
+        if self.trailing_newline && !output.is_empty() {
+            output.push('\n');
+        }
+
         let total_hunks = self.hunks.len();
         let resolved_hunks = total_hunks - unresolved.len();
 
@@ -598,6 +607,10 @@ impl MergeSession {
             if i < segment_count - 1 {
                 output.push('\n');
             }
+        }
+
+        if self.trailing_newline && !output.is_empty() {
+            output.push('\n');
         }
 
         Ok(output)
@@ -1173,5 +1186,87 @@ after";
         // Should have exactly 1 unresolved hunk (the second one)
         assert_eq!(reparsed.hunks().len(), 1);
         assert_eq!(reparsed.unresolved_hunks().len(), 1);
+    }
+
+    #[test]
+    fn trailing_newline_preserved_across_formats_and_partial_apply() {
+        let cases = [
+            (
+                "git 2-way",
+                "before\n<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> branch\nafter\n",
+                "before\nleft\nafter\n",
+            ),
+            (
+                "git diff3",
+                "before\n<<<<<<< HEAD\nleft\n||||||| base\nbase\n=======\nright\n>>>>>>> branch\nafter\n",
+                "before\nleft\nafter\n",
+            ),
+            (
+                "jj snapshot",
+                "before\n<<<<<<< Conflict 1 of 1\n+++++++ Side #1\nleft\n------- Base\nbase\n+++++++ Side #2\nright\n>>>>>>> Conflict 1 of 1\nafter\n",
+                "before\nleft\nafter\n",
+            ),
+            (
+                "jj diff",
+                "before\n<<<<<<< Conflict 1 of 1\n+++++++ Side #1\nleft\n%%%%%%% Side #2\n ctx\n-base\n+right\n>>>>>>> Conflict 1 of 1\nafter\n",
+                "before\nleft\nafter\n",
+            ),
+            (
+                "double trailing newline",
+                "before\n<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> branch\nafter\n\n",
+                "before\nleft\nafter\n\n",
+            ),
+            (
+                "no trailing newline",
+                "before\n<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> branch\nafter",
+                "before\nleft\nafter",
+            ),
+        ];
+
+        for (label, input, expected) in cases {
+            let mut session =
+                MergeSession::from_conflicted(input, PathBuf::from("test.rs")).unwrap();
+            let hunk_id = session.hunks()[0].id;
+            let res = Resolution::accept_left(&session.hunks()[0]);
+            session.set_resolution(hunk_id, res).unwrap();
+
+            let partial = session.apply_partial().unwrap();
+            assert_eq!(partial.content, expected, "{label} (apply_partial)");
+
+            let applied = session.apply().unwrap();
+            assert_eq!(applied, expected, "{label} (apply)");
+
+            session.validate().unwrap();
+            let completed = session.complete().unwrap();
+            assert_eq!(completed.content, expected, "{label} (complete)");
+        }
+    }
+
+    #[test]
+    fn trailing_newline_preserved_across_partial_roundtrip() {
+        let input = concat!(
+            "before\n",
+            "<<<<<<< HEAD\nleft1\n=======\nright1\n>>>>>>> branch\n",
+            "middle\n",
+            "<<<<<<< HEAD\nleft2\n=======\nright2\n>>>>>>> branch\n",
+            "after\n",
+        );
+        let mut session = MergeSession::from_conflicted(input, PathBuf::from("test.rs")).unwrap();
+        let h0 = session.hunks()[0].id;
+        let res0 = Resolution::accept_left(&session.hunks()[0]);
+        session.set_resolution(h0, res0).unwrap();
+
+        let partial = session.apply_partial().unwrap();
+        assert!(partial.content.ends_with("after\n"));
+
+        let mut second =
+            MergeSession::from_conflicted(&partial.content, PathBuf::from("test.rs")).unwrap();
+        let h1 = second.hunks()[0].id;
+        let res1 = Resolution::accept_right(&second.hunks()[0]);
+        second.set_resolution(h1, res1).unwrap();
+        let _ = second.apply().unwrap();
+        second.validate().unwrap();
+        let done = second.complete().unwrap();
+        assert_eq!(done.content, "before\nleft1\nmiddle\nright2\nafter\n");
     }
 }

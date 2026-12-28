@@ -75,7 +75,21 @@ pub struct JsonMergeDriverOutput {
 /// JSON output for `inspect` subcommand.
 #[derive(Debug, Serialize)]
 pub struct JsonInspectOutput {
+    /// Summary of deterministic AST pre-pass when `--apply-ast` was requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ast_merge: Option<JsonHeadlessOutput>,
     pub files: Vec<JsonInspectFile>,
+}
+
+/// JSON output for MCP `ast_merge_conflicts` (optionally including re-indexed remaining hunks).
+#[cfg(feature = "mcp")]
+#[derive(Debug, Serialize)]
+pub struct JsonAstMergeOutput {
+    pub results: Vec<JsonHeadlessFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_files: Option<Vec<JsonInspectFile>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Per-file entry in inspect JSON output.
@@ -128,6 +142,9 @@ pub struct JsonInspectContext {
 #[derive(Debug, Serialize)]
 pub struct JsonResolveOutput {
     pub results: Vec<JsonResolveFile>,
+    /// Post-resolve conflict summary for the active VCS repository (omitted on `--dry-run` or outside a VCS repo).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_repo_conflicts: Option<JsonCheckOutput>,
 }
 
 /// Per-file entry in resolve JSON output.

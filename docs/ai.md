@@ -39,27 +39,23 @@ ln -s /path/to/weavr/skills/weavr ~/.agents/skills/weavr
 
 Coding agents already running in your repository can read surrounding modules, types, git history, and run your test suite—producing dramatically higher-quality merges than isolated single-hunk API calls.
 
-### 1. Inspect conflicted files
+### 1. Discover, AST pre-merge, and inspect remaining hunks
 
-Dump structured JSON for all conflicted files (auto-discovered via Git or jj) with wider surrounding context and deterministic AST merge previews:
+For direct resolution, clear unambiguous structural conflicts (such as imports or non-overlapping declarations) and immediately inspect freshly re-indexed remaining hunks in a single command:
+
+```bash
+weavr inspect --apply-ast --no-stage --context-lines 8 > conflicts.json
+```
+
+For read-only / proposal-only workflows (without modifying working-tree files), omit `--apply-ast` and request AST previews instead:
 
 ```bash
 weavr inspect --context-lines 8 --include-ast-preview > conflicts.json
 ```
 
-Each hunk includes its `id`, a deterministic 16-character hex `content_hash`, `left`, `right`, `base`, surrounding `context`, and (when AST support is enabled) an `ast_preview`.
+Each remaining hunk includes its `id`, a deterministic 16-character hex `content_hash`, `left`, `right`, `base`, surrounding `context`, and (when `--include-ast-preview` is set) an `ast_preview`.
 
-### 2. Optional deterministic AST pre-pass
-
-Before invoking an agent on semantic conflicts, you can clear unambiguous structural conflicts (such as imports or non-overlapping declarations) while keeping conflict markers for ambiguous hunks:
-
-```bash
-weavr --headless --strategy ast --partial
-```
-
-Then re-run `weavr inspect` so the agent only reasons over the remaining hunks.
-
-### 3. Generate a hash-guarded resolution manifest
+### 2. Generate a hash-guarded resolution manifest
 
 Using full repository context, your coding agent produces a versioned multi-file JSON manifest (`version: 1`):
 
@@ -88,7 +84,7 @@ Using full repository context, your coding agent produces a versioned multi-file
 - `confidence` (`0..=100`) and `rationale` are optional metadata shown during TUI review and preserved in JSON output.
 - Supported strategies in manifests: `left`, `right`, `both`, `manual` (requires `content`), `ast` (and `ai` only when compiled with `--features ai-*`).
 
-### 4. Review in the TUI or apply atomically
+### 3. Review in the TUI or apply atomically
 
 **Interactive TUI review (recommended):**
 
@@ -112,7 +108,7 @@ weavr resolve --resolutions proposals.json --format=json
 weavr resolve --resolutions proposals.json --dry-run --format=json
 ```
 
-All files, hunk IDs, and `expected_hash` values are validated in memory before any file is written.
+All files, hunk IDs, and `expected_hash` values are validated in memory before any file is written. In `--format=json` mode, the response also includes `remaining_repo_conflicts` when inside a Git or `jj` repository so agents can verify zero conflicts remain without a follow-up `weavr --check` call.
 
 See [CLI reference](cli.md) and [TUI usage](tui.md#proposal-review---proposals) for complete flags and keybindings.
 
@@ -163,9 +159,9 @@ Pass `["mcp", "--vcs", "git"]` (or `"jj"`) if you want a fixed default VCS backe
 | Tool | Annotations | Purpose |
 |------|-------------|---------|
 | `list_conflicts` | `readOnlyHint: true`, `idempotentHint: true` | Discover conflicted files via Git or `jj` |
-| `inspect_conflicts` | `readOnlyHint: true`, `idempotentHint: true` | Return structured hunks, 16-char `content_hash`, surrounding context, and optional deterministic AST merge previews |
-| `ast_merge_conflicts` | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true` | Run deterministic AST structural pre-pass (`partial: true` by default; supports `dry_run`) |
-| `apply_resolutions` | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false` | Validate and apply hash-guarded per-hunk resolutions atomically (`dry_run`, `fail_on_ambiguous`, `dedupe`, `auto_stage`), or pass `proposals_path` to write a `version: 1` manifest for `weavr --proposals` TUI review without modifying conflicted source files |
+| `inspect_conflicts` | `readOnlyHint: true`, `idempotentHint: true` | Read-only inspection returning structured hunks, 16-char `content_hash`, surrounding context, and optional deterministic AST merge previews (best for proposal-only review) |
+| `ast_merge_conflicts` | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true` | Primary single-call resolve entry point: runs deterministic AST structural pre-pass (`partial: true` by default; supports `dry_run`) and immediately returns freshly re-indexed `remaining_files` (`inspect_remaining: true`, `context_lines: 8` by default) |
+| `apply_resolutions` | `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false` | Validate and apply hash-guarded per-hunk resolutions atomically (`dry_run`, `fail_on_ambiguous`, `dedupe`, `auto_stage`) with post-apply `remaining_repo_conflicts`, or pass `proposals_path` to write a `version: 1` manifest for `weavr --proposals` TUI review without modifying conflicted source files |
 | `check_conflicts` | `readOnlyHint: true`, `idempotentHint: true` | Verify zero conflict markers remain across specified or VCS-discovered files |
 
 ---

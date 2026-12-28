@@ -117,7 +117,7 @@ When `--strategy=ast` is used, `weavr merge-driver` detects the language from `%
 
 ### `weavr inspect`
 
-Dump structured conflict data as JSON.
+Dump structured conflict data as JSON, optionally running a deterministic AST partial pre-pass in the same command.
 
 ```bash
 weavr inspect [OPTIONS] [FILE...]
@@ -130,8 +130,17 @@ When `FILE...` is omitted, `weavr inspect` auto-discovers conflicted files via t
 | `--vcs` | `auto` | VCS backend for auto-discovery (`auto\|git\|jj`) |
 | `--context-lines` | `3` | Number of surrounding context lines before and after each conflict hunk |
 | `--include-ast-preview` | `false` | Include deterministic AST merge availability and preview per hunk (when compiled with `ast`) |
+| `--apply-ast` | `false` | Run deterministic AST partial pre-pass before inspecting remaining hunks |
+| `--dry-run` | `false` | Preview AST pre-pass and simulated remaining hunks without modifying files on disk (requires `--apply-ast`) |
+| `--auto-stage` | `false` | Stage fully AST-resolved files via VCS after writing (requires `--apply-ast`; conflicts with `--no-stage`) |
+| `--no-stage` | `false` | Disable staging of fully AST-resolved files (requires `--apply-ast`; conflicts with `--auto-stage`) |
 
 Each file entry includes `file`, detected `language`, detected conflict `format` (`git`, `jj_snapshot`, or `jj_diff`), and `hunks`. Each hunk includes `id`, a deterministic 16-character hex `content_hash`, `left`, `right`, `base`, `context`, and (when `--include-ast-preview` is set) `ast_preview`.
+
+When `--apply-ast` is passed:
+- Unambiguously resolvable structural hunks are merged and written atomically (unless `--dry-run` is set), while ambiguous hunks retain their conflict markers.
+- The JSON response includes an `ast_merge` summary (`{ "results": [...] }`) alongside freshly re-indexed remaining conflicted files in `files` (files completely resolved by AST are omitted from `files`).
+- When `--dry-run` is omitted, every returned `hunk.id` and `content_hash` in `files` matches the post-AST file state on disk. Staging is disabled by default unless `--auto-stage` is passed.
 
 ### `weavr resolve`
 
@@ -180,18 +189,21 @@ weavr resolve [OPTIONS] [FILE...] --resolutions <PATH>
 
 - `expected_hash` (optional): optimistic concurrency check against `content_hash` from `weavr inspect`. All files, hunk IDs, and hashes are validated before any file is written to disk — a mismatch exits with code `2` and leaves all files untouched.
 - `confidence` (`0..=100`, optional) and `rationale` (optional): preserved in `weavr resolve --format=json` output for audit logs and downstream review.
+- `remaining_repo_conflicts` (in `--format=json`): after non-dry-run writes inside a Git or `jj` repository, includes `{ "files": [...], "total_conflicts": N }` (filtered to files still containing conflict markers) so agents can confirm zero conflicts remain without a trailing `weavr --check --quiet` call.
 - Legacy single-file `{ "resolutions": [...] }` input remains fully supported (and also accepts `expected_hash`, `confidence`, and `rationale`).
 
-**Agent / scripted workflow example:**
+**Agent / scripted workflow example (2 calls):**
 
 ```bash
-# 1. Auto-discover conflicted files with wider context and AST previews
-weavr inspect --context-lines 8 --include-ast-preview > conflicts.json
+# 1. Auto-discover, apply deterministic AST pre-pass, and inspect remaining hunks
+weavr inspect --apply-ast --no-stage --context-lines 8 > conflicts.json
 
-# 2. Build a hash-guarded multi-file manifest from conflicts.json
-# 3. Apply atomically across all files (or pipe via stdin with --resolutions -)
-weavr resolve --format=json --resolutions manifest.json
+# 2. Build a hash-guarded multi-file manifest for remaining hunks in conflicts.json
+#    and apply atomically (JSON output includes remaining_repo_conflicts)
+weavr resolve --format=json --fail-on-ambiguous --resolutions manifest.json
 ```
+
+For read-only / proposal-only review without modifying working-tree files, run `weavr inspect --context-lines 8 --include-ast-preview` instead and pass the manifest to `weavr --proposals manifest.json`.
 
 ### `weavr mcp`
 
@@ -207,10 +219,10 @@ weavr mcp [OPTIONS]
 
 Exposes 5 tools directly over the shared internal CLI service layer:
 - `list_conflicts` (`readOnlyHint: true`) — discover conflicted files via Git or `jj`
-- `inspect_conflicts` (`readOnlyHint: true`) — return structured hunks, hashes, context, and optional AST previews
-- `ast_merge_conflicts` (`idempotentHint: true`) — run deterministic AST pre-pass (`partial` and `dry_run`)
-- `apply_resolutions` (`destructiveHint: true`) — apply hash-guarded per-hunk resolutions atomically (`dry_run`, `fail_on_ambiguous`), or write a `version: 1` manifest via `proposals_path` for `weavr --proposals` TUI review
-- `check_conflicts` (`readOnlyHint: true`) — verify zero conflict markers remain
+- `inspect_conflicts` (`readOnlyHint: true`) — read-only inspection returning structured hunks, hashes, context, and optional AST previews (ideal for proposal-only review)
+- `ast_merge_conflicts` (`idempotentHint: true`) — primary single-call resolve entry point: runs deterministic AST pre-pass (`partial: true` by default; supports `dry_run`) and returns freshly re-indexed `remaining_files` (`inspect_remaining: true`, `context_lines: 8` by default)
+- `apply_resolutions` (`destructiveHint: true`) — apply hash-guarded per-hunk resolutions atomically (`dry_run`, `fail_on_ambiguous`) and return `remaining_repo_conflicts`, or write a `version: 1` manifest via `proposals_path` for `weavr --proposals` TUI review (advertises only compiled strategies in its schema)
+- `check_conflicts` (`readOnlyHint: true`) — standalone check for remaining conflict markers
 
 For guidance on choosing CLI + `SKILL.md` (default, zero idle context cost) vs. `weavr mcp` (sandboxed/IDE hosts), see [AI integration](ai.md#optional-stdio-mcp-server-weavr-mcp).
 

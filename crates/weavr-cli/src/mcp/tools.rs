@@ -14,8 +14,9 @@ use crate::cli::{InspectArgs, VcsChoice};
 use crate::config::WeavrConfig;
 use crate::error::CliError;
 use crate::mcp::rpc_error;
+use crate::output::JsonAstMergeOutput;
 use crate::resolve::{self, ResolveOptions};
-use crate::service;
+use crate::service::{self, AstMergeOptions, RemainingInspectOptions};
 
 /// Protocol-level error returned as a JSON-RPC `error` object (e.g. `-32602`).
 pub(crate) struct ProtocolError {
@@ -126,8 +127,16 @@ const fn default_context_lines() -> usize {
     weavr_core::DEFAULT_CONTEXT_LINES
 }
 
+/// Default context lines for compound `ast_merge_conflicts` remaining-hunk inspection.
+const DEFAULT_COMPOUND_CONTEXT_LINES: usize = 8;
+
+const fn default_compound_context_lines() -> usize {
+    DEFAULT_COMPOUND_CONTEXT_LINES
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)]
 struct AstMergeConflictsArgs {
     #[serde(default)]
     files: Vec<PathBuf>,
@@ -139,6 +148,10 @@ struct AstMergeConflictsArgs {
     partial: bool,
     #[serde(default)]
     auto_stage: bool,
+    #[serde(default = "default_true")]
+    inspect_remaining: bool,
+    #[serde(default = "default_compound_context_lines")]
+    context_lines: usize,
 }
 
 const fn default_true() -> bool {
@@ -237,6 +250,13 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
         "description": "VCS backend to use (auto tries jj first, then git)."
     });
 
+    let resolution_strategies: &[&str] = match (cfg!(feature = "ast"), cfg!(feature = "ai")) {
+        (true, true) => &["left", "right", "both", "manual", "ast", "ai"],
+        (true, false) => &["left", "right", "both", "manual", "ast"],
+        (false, true) => &["left", "right", "both", "manual", "ai"],
+        (false, false) => &["left", "right", "both", "manual"],
+    };
+
     vec![
         ToolDefinition {
             name: "list_conflicts",
@@ -258,7 +278,7 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "inspect_conflicts",
-            description: "Parse conflict hunks from specified or VCS-discovered files, returning hunk IDs, deterministic 16-char hex content_hash values, left/right/base sides, surrounding context lines, and optional deterministic AST merge previews.",
+            description: "Read-only conflict inspection (no files modified). Parses conflict hunks from specified or VCS-discovered files, returning hunk IDs, deterministic 16-char hex content_hash values, left/right/base sides, surrounding context lines, and optional deterministic AST merge previews. Use this for proposal-only / review-only workflows (with include_ast_preview: true). When authorized to resolve conflicts directly, prefer ast_merge_conflicts (with inspect_remaining: true, the default) to merge structural hunks and inspect remaining conflicts in a single call.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -292,7 +312,7 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "ast_merge_conflicts",
-            description: "Run deterministic AST-based structural merging on conflicted files (such as imports or disjoint declarations). Defaults to partial mode (preserving conflict markers for hunks AST cannot safely merge) and supports dry_run preview.",
+            description: "Primary single-call entry point for direct conflict resolution: auto-discovers conflicted files, applies deterministic AST structural merges to unambiguous hunks (imports, disjoint declarations) while preserving markers for ambiguous hunks (partial: true), and immediately returns freshly re-indexed remaining_files (hunk IDs, content_hash values, left/right/base, and context lines) when inspect_remaining is true (default). Supports dry_run preview.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -305,7 +325,7 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
                     "dry_run": {
                         "type": "boolean",
                         "default": false,
-                        "description": "Preview AST merge results without modifying files on disk."
+                        "description": "Preview AST merge results (and simulated remaining_files) without modifying files on disk."
                     },
                     "partial": {
                         "type": "boolean",
@@ -316,6 +336,17 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
                         "type": "boolean",
                         "default": false,
                         "description": "Stage fully resolved files via VCS after writing (ignored when dry_run is true or hunks remain unresolved)."
+                    },
+                    "inspect_remaining": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Immediately re-parse remaining conflicted files after AST merge and return remaining_files with fresh hunk IDs, content_hash values, and surrounding context."
+                    },
+                    "context_lines": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": DEFAULT_COMPOUND_CONTEXT_LINES,
+                        "description": "Number of context lines before and after each remaining conflict hunk when inspect_remaining is true."
                     }
                 },
                 "additionalProperties": false
@@ -330,7 +361,7 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "apply_resolutions",
-            description: "Validate and apply hash-guarded per-hunk merge resolutions across one or more files. Validates all files, hunk IDs, and expected_hash values in memory before writing atomically. Supports dry_run, fail_on_ambiguous, and proposals_path to write a version 1 manifest for human review in `weavr --proposals` without modifying conflicted source files.",
+            description: "Validate and apply hash-guarded per-hunk merge resolutions across one or more files. Validates all files, hunk IDs, and expected_hash values in memory before writing atomically, and returns remaining_repo_conflicts (so no trailing check_conflicts call is needed). Supports dry_run, fail_on_ambiguous, and proposals_path to write a version 1 manifest for human review in `weavr --proposals` without modifying conflicted source files.",
             input_schema: json!({
                 "type": "object",
                 "required": ["files"],
@@ -355,15 +386,15 @@ pub(crate) fn tool_definitions() -> Vec<ToolDefinition> {
                                             "hunk_id": {
                                                 "type": "integer",
                                                 "minimum": 0,
-                                                "description": "Zero-based hunk ID from inspect_conflicts."
+                                                "description": "Zero-based hunk ID from ast_merge_conflicts or inspect_conflicts."
                                             },
                                             "expected_hash": {
                                                 "type": "string",
-                                                "description": "Optional 16-char hex content_hash from inspect_conflicts to guard against concurrent edits."
+                                                "description": "Optional 16-char hex content_hash from ast_merge_conflicts or inspect_conflicts to guard against concurrent edits."
                                             },
                                             "strategy": {
                                                 "type": "string",
-                                                "enum": ["left", "right", "both", "manual", "ast", "ai"],
+                                                "enum": resolution_strategies,
                                                 "description": "Resolution strategy to apply to this hunk."
                                             },
                                             "content": {
@@ -460,6 +491,47 @@ fn parse_args<T: for<'de> Deserialize<'de>>(arguments: Option<Value>) -> Result<
         .map_err(|e| ProtocolError::invalid_params(format!("Invalid tool arguments: {e}")))
 }
 
+/// Handles the `apply_resolutions` MCP tool call (direct apply or proposals manifest).
+fn handle_apply_resolutions(
+    arguments: Option<Value>,
+    default_vcs: VcsChoice,
+    config: &WeavrConfig,
+) -> Result<CallToolResult, ProtocolError> {
+    let args: ApplyResolutionsArgs = parse_args(arguments)?;
+    let manifest = ResolutionManifest {
+        version: MANIFEST_VERSION,
+        files: args.files.into_iter().map(Into::into).collect(),
+    };
+    if let Err(err) = manifest.validate() {
+        return Ok(CallToolResult::tool_error(&CliError::InvalidArgs(
+            err.to_string(),
+        )));
+    }
+    let options = ResolveOptions {
+        dry_run: args.dry_run,
+        fail_on_ambiguous: args.fail_on_ambiguous,
+        dedupe: args.dedupe,
+        auto_stage: args.auto_stage,
+        vcs: args.vcs.unwrap_or(default_vcs),
+    };
+
+    if let Some(ref proposals_path) = args.proposals_path {
+        match resolve::write_proposals(&manifest, proposals_path, options, config) {
+            Ok(outcome) => CallToolResult::json_ok(&outcome),
+            Err(err) => Ok(CallToolResult::tool_error(&err)),
+        }
+    } else {
+        let input = ResolveInput::Manifest(manifest);
+        match resolve::apply_resolutions(&input, &[], options, config) {
+            Ok(outcome) => CallToolResult::json_ok(&ApplyOutputWithWarnings {
+                payload: outcome.json,
+                warnings: outcome.warnings,
+            }),
+            Err(err) => Ok(CallToolResult::tool_error(&err)),
+        }
+    }
+}
+
 /// Dispatches an MCP `tools/call` request to the shared internal service layer.
 pub(crate) fn dispatch_tool_call(
     params: Option<Value>,
@@ -488,6 +560,10 @@ pub(crate) fn dispatch_tool_call(
                 vcs: args.vcs.unwrap_or(default_vcs),
                 context_lines: args.context_lines,
                 include_ast_preview: args.include_ast_preview,
+                apply_ast: false,
+                dry_run: false,
+                auto_stage: false,
+                no_stage: false,
             };
             let cfg_opt = args.include_ast_preview.then_some(config);
             match service::inspect_conflicts(&inspect_args, cfg_opt) {
@@ -498,56 +574,30 @@ pub(crate) fn dispatch_tool_call(
         "ast_merge_conflicts" => {
             let args: AstMergeConflictsArgs = parse_args(call.arguments)?;
             let vcs = args.vcs.unwrap_or(default_vcs);
-            match service::ast_merge_conflicts(
-                &args.files,
-                vcs,
-                args.dry_run,
-                args.partial,
-                args.auto_stage,
+            let inspect_remaining = args.inspect_remaining.then_some(RemainingInspectOptions {
+                context_lines: args.context_lines,
+                include_ast_preview: false,
+            });
+            match service::ast_merge_and_inspect(
+                &AstMergeOptions {
+                    files: &args.files,
+                    vcs,
+                    dry_run: args.dry_run,
+                    partial: args.partial,
+                    auto_stage: args.auto_stage,
+                    inspect_remaining,
+                },
                 config,
             ) {
-                Ok(outcome) => CallToolResult::json_ok(&ApplyOutputWithWarnings {
-                    payload: outcome.json,
-                    warnings: outcome.warnings,
+                Ok(outcome) => CallToolResult::json_ok(&JsonAstMergeOutput {
+                    results: outcome.headless.json.results,
+                    remaining_files: outcome.remaining_files,
+                    warnings: outcome.headless.warnings,
                 }),
                 Err(err) => Ok(CallToolResult::tool_error(&err)),
             }
         }
-        "apply_resolutions" => {
-            let args: ApplyResolutionsArgs = parse_args(call.arguments)?;
-            let manifest = ResolutionManifest {
-                version: MANIFEST_VERSION,
-                files: args.files.into_iter().map(Into::into).collect(),
-            };
-            if let Err(err) = manifest.validate() {
-                return Ok(CallToolResult::tool_error(&CliError::InvalidArgs(
-                    err.to_string(),
-                )));
-            }
-            let options = ResolveOptions {
-                dry_run: args.dry_run,
-                fail_on_ambiguous: args.fail_on_ambiguous,
-                dedupe: args.dedupe,
-                auto_stage: args.auto_stage,
-                vcs: args.vcs.unwrap_or(default_vcs),
-            };
-
-            if let Some(ref proposals_path) = args.proposals_path {
-                match resolve::write_proposals(&manifest, proposals_path, options, config) {
-                    Ok(outcome) => CallToolResult::json_ok(&outcome),
-                    Err(err) => Ok(CallToolResult::tool_error(&err)),
-                }
-            } else {
-                let input = ResolveInput::Manifest(manifest);
-                match resolve::apply_resolutions(&input, &[], options, config) {
-                    Ok(outcome) => CallToolResult::json_ok(&ApplyOutputWithWarnings {
-                        payload: outcome.json,
-                        warnings: outcome.warnings,
-                    }),
-                    Err(err) => Ok(CallToolResult::tool_error(&err)),
-                }
-            }
-        }
+        "apply_resolutions" => handle_apply_resolutions(call.arguments, default_vcs, config),
         "check_conflicts" => {
             let args: CheckConflictsArgs = parse_args(call.arguments)?;
             let vcs = args.vcs.unwrap_or(default_vcs);

@@ -676,4 +676,84 @@ mod mcp_enabled {
 
         client.finish();
     }
+
+    fn build_right_resolutions(remaining: &[Value]) -> Vec<Value> {
+        remaining
+            .iter()
+            .map(|f| {
+                let resolutions: Vec<Value> = f["hunks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|h| {
+                        json!({
+                            "hunk_id": h["id"],
+                            "expected_hash": h["content_hash"],
+                            "strategy": "right"
+                        })
+                    })
+                    .collect();
+                json!({ "path": f["file"], "resolutions": resolutions })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn compound_two_call_ast_merge_and_apply_workflow_over_stdio() {
+        let repo = init_git_repo_with_conflicts();
+        let mut client = McpClient::spawn(repo.path());
+        client.handshake();
+
+        // dry_run previews remaining_files without touching disk; inspect_remaining=false omits it
+        let rs_before = std::fs::read_to_string(repo.path().join("src/lib.rs")).unwrap();
+        let dry = client.call_tool_json(
+            "ast_merge_conflicts",
+            &json!({ "vcs": "git", "dry_run": true }),
+        );
+        assert!(dry["remaining_files"].is_array());
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("src/lib.rs")).unwrap(),
+            rs_before
+        );
+        let no_inspect = client.call_tool_json(
+            "ast_merge_conflicts",
+            &json!({ "vcs": "git", "dry_run": true, "inspect_remaining": false }),
+        );
+        assert!(no_inspect.get("remaining_files").is_none());
+
+        // Call 1: compound ast_merge_conflicts (defaults: partial=true, inspect_remaining=true, context_lines=8)
+        let ast_run = client.call_tool_json("ast_merge_conflicts", &json!({ "vcs": "git" }));
+        let remaining = ast_run["remaining_files"].as_array().unwrap();
+        assert_eq!(remaining.len(), 2);
+
+        #[cfg(feature = "ast-rust")]
+        {
+            let rs_rem = remaining
+                .iter()
+                .find(|f| norm_path(f["file"].as_str().unwrap()) == "src/lib.rs")
+                .unwrap();
+            assert_eq!(rs_rem["hunks"].as_array().unwrap().len(), 1);
+            assert_eq!(rs_rem["hunks"][0]["id"], 0);
+        }
+
+        // Call 2: pass remaining_files hashes straight into apply_resolutions
+        let applied = client.call_tool_json(
+            "apply_resolutions",
+            &json!({
+                "vcs": "git",
+                "files": build_right_resolutions(remaining),
+                "fail_on_ambiguous": true
+            }),
+        );
+        assert_eq!(applied["remaining_repo_conflicts"]["total_conflicts"], 0);
+        assert_eq!(applied["remaining_repo_conflicts"]["files"], json!([]));
+        assert!(std::fs::read_to_string(repo.path().join("src/lib.rs"))
+            .unwrap()
+            .ends_with('\n'));
+        assert!(std::fs::read_to_string(repo.path().join("src/config.ts"))
+            .unwrap()
+            .ends_with('\n'));
+
+        client.finish();
+    }
 }

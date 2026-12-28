@@ -123,6 +123,7 @@ pub struct ResolveArgs {
 
 /// Arguments for the `inspect` subcommand.
 #[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools)] // CLI flags are naturally boolean
 pub struct InspectArgs {
     /// Files to inspect for conflicts (auto-discovers via VCS if omitted)
     #[arg(value_name = "FILE")]
@@ -139,6 +140,22 @@ pub struct InspectArgs {
     /// Include deterministic AST merge availability/preview per hunk (when compiled with `ast`)
     #[arg(long)]
     pub include_ast_preview: bool,
+
+    /// Run deterministic AST partial pre-pass before inspecting remaining hunks
+    #[arg(long)]
+    pub apply_ast: bool,
+
+    /// Preview AST pre-pass and remaining hunks without modifying files on disk (requires --apply-ast)
+    #[arg(long, requires = "apply_ast")]
+    pub dry_run: bool,
+
+    /// Automatically stage fully AST-resolved files via VCS (requires --apply-ast)
+    #[arg(long, requires = "apply_ast", conflicts_with = "no_stage")]
+    pub auto_stage: bool,
+
+    /// Disable staging of fully AST-resolved files (requires --apply-ast)
+    #[arg(long, requires = "apply_ast", conflicts_with = "auto_stage")]
+    pub no_stage: bool,
 }
 
 /// Scope for jj configuration.
@@ -887,6 +904,58 @@ mod tests {
         } else {
             panic!("expected Resolve command");
         }
+    }
+
+    #[test]
+    fn cli_parse_inspect_apply_ast_flags() {
+        let cli = Cli::parse_from([
+            "weavr",
+            "inspect",
+            "--apply-ast",
+            "--no-stage",
+            "--context-lines",
+            "8",
+        ]);
+        if let Some(Command::Inspect(args)) = cli.command {
+            assert!(args.apply_ast);
+            assert!(args.no_stage);
+            assert!(!args.auto_stage);
+            assert!(!args.dry_run);
+            assert_eq!(args.context_lines, 8);
+        } else {
+            panic!("expected Inspect command");
+        }
+
+        let dry = Cli::parse_from(["weavr", "inspect", "--apply-ast", "--dry-run"]);
+        if let Some(Command::Inspect(args)) = dry.command {
+            assert!(args.apply_ast);
+            assert!(args.dry_run);
+        } else {
+            panic!("expected Inspect command");
+        }
+
+        let staged = Cli::parse_from(["weavr", "inspect", "--apply-ast", "--auto-stage"]);
+        if let Some(Command::Inspect(args)) = staged.command {
+            assert!(args.apply_ast);
+            assert!(args.auto_stage);
+        } else {
+            panic!("expected Inspect command");
+        }
+    }
+
+    #[test]
+    fn cli_inspect_apply_ast_flag_constraints() {
+        assert!(Cli::try_parse_from(["weavr", "inspect", "--dry-run"]).is_err());
+        assert!(Cli::try_parse_from(["weavr", "inspect", "--auto-stage"]).is_err());
+        assert!(Cli::try_parse_from(["weavr", "inspect", "--no-stage"]).is_err());
+        assert!(Cli::try_parse_from([
+            "weavr",
+            "inspect",
+            "--apply-ast",
+            "--auto-stage",
+            "--no-stage"
+        ])
+        .is_err());
     }
 
     #[cfg(feature = "mcp")]
