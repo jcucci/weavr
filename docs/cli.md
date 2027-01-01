@@ -208,7 +208,7 @@ For read-only / proposal-only review without modifying working-tree files, run `
 
 ### `weavr mcp`
 
-Run a lightweight synchronous stdio MCP server over newline-delimited JSON-RPC 2.0 (included in prebuilt GitHub release binaries, or compile from source with `--features mcp`; zero extra crate dependencies).
+Run a lightweight synchronous stdio MCP server over newline-delimited JSON-RPC 2.0 (enabled by default in both pre-built release binaries and `cargo install weavr-cli`; zero extra crate dependencies).
 
 ```bash
 weavr mcp [OPTIONS]
@@ -225,7 +225,7 @@ Exposes 5 tools directly over the shared internal CLI service layer:
 - `apply_resolutions` (`destructiveHint: true`) — apply hash-guarded per-hunk resolutions atomically (`dry_run`, `fail_on_ambiguous`) and return `remaining_repo_conflicts`, or write a `version: 1` manifest via `proposals_path` for `weavr --proposals` TUI review (advertises only compiled strategies in its schema)
 - `check_conflicts` (`readOnlyHint: true`) — standalone check for remaining conflict markers
 
-For guidance on choosing CLI + `SKILL.md` (default, zero idle context cost) vs. `weavr mcp` (sandboxed/IDE hosts), see [AI integration](ai.md#optional-stdio-mcp-server-weavr-mcp).
+For guidance on choosing CLI + `SKILL.md` (default, zero idle context cost) vs. `weavr mcp` (sandboxed/IDE hosts), see [AI integration](ai.md#built-in-stdio-mcp-server-weavr-mcp).
 
 ## Exit codes
 

@@ -12,15 +12,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.99"
 authors = ["weavr contributors"]
 license = "MIT OR Apache-2.0"
+readme = "README.md"
 repository = "https://github.com/jcucci/weavr"
-description = "A terminal-first merge conflict resolver"
-keywords = ["git", "merge", "conflict", "tui", "terminal"]
-categories = ["command-line-utilities", "development-tools"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -33,13 +31,13 @@ assert_is_empty = "allow"
 
 [workspace.dependencies]
 # Internal crates
-weavr-core = { path = "crates/weavr-core", version = "0.1.0" }
-weavr-git = { path = "crates/weavr-git", version = "0.1.0" }
-weavr-tui = { path = "crates/weavr-tui", version = "0.1.0" }
-weavr-ai = { path = "crates/weavr-ai", version = "0.1.0" }
-weavr-ast = { path = "crates/weavr-ast", version = "0.1.0" }
-weavr-vcs = { path = "crates/weavr-vcs", version = "0.1.0" }
-weavr-jj = { path = "crates/weavr-jj", version = "0.1.0" }
+weavr-core = { path = "crates/weavr-core", version = "1.0.0" }
+weavr-git = { path = "crates/weavr-git", version = "1.0.0" }
+weavr-tui = { path = "crates/weavr-tui", version = "1.0.0" }
+weavr-ai = { path = "crates/weavr-ai", version = "1.0.0" }
+weavr-ast = { path = "crates/weavr-ast", version = "1.0.0" }
+weavr-vcs = { path = "crates/weavr-vcs", version = "1.0.0" }
+weavr-jj = { path = "crates/weavr-jj", version = "1.0.0" }
 
 # CLI dependencies
 clap = { version = "4.4", features = ["derive"] }

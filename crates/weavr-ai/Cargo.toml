@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
+readme.workspace = true
 repository.workspace = true
 description = "Optional legacy direct LLM API providers for weavr merge conflict resolver"
 keywords = ["ai", "merge", "conflict", "claude", "openai"]

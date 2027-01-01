@@ -3127,7 +3127,7 @@ dependencies = [
 
 [[package]]
 name = "weavr-ai"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "humantime-serde",
@@ -3142,7 +3142,7 @@ dependencies = [
 
 [[package]]
 name = "weavr-ast"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "prettyplease",
  "proc-macro2",
@@ -3162,7 +3162,7 @@ dependencies = [
 
 [[package]]
 name = "weavr-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -3185,7 +3185,7 @@ dependencies = [
 
 [[package]]
 name = "weavr-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3194,7 +3194,7 @@ dependencies = [
 
 [[package]]
 name = "weavr-git"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "tempfile",
  "thiserror 2.0.24",
@@ -3203,7 +3203,7 @@ dependencies = [
 
 [[package]]
 name = "weavr-jj"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "tempfile",
  "thiserror 2.0.24",
@@ -3212,7 +3212,7 @@ dependencies = [
 
 [[package]]
 name = "weavr-tui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "crossterm",
  "ratatui",
@@ -3229,7 +3229,7 @@ dependencies = [
 
 [[package]]
 name = "weavr-vcs"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "thiserror 2.0.24",
 ]

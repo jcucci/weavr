@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
+readme.workspace = true
 repository.workspace = true
 description = "Jujutsu (jj) integration for weavr - repository discovery and conflict detection"
 keywords = ["jj", "jujutsu", "merge", "conflict"]
