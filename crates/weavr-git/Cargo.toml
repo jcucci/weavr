@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
+readme.workspace = true
 repository.workspace = true
 description = "Git integration for weavr - repository discovery and conflict detection"
 keywords = ["git", "merge", "conflict"]

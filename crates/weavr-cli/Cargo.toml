@@ -5,20 +5,34 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
+readme.workspace = true
 repository.workspace = true
-description = "CLI orchestration and headless mode for weavr"
-keywords = ["cli", "merge", "conflict"]
-categories = ["command-line-utilities"]
+description = "Agent-first structured merge conflict resolver & TUI reviewer for Git and Jujutsu (jj)"
+keywords = ["git", "jj", "merge", "conflict", "tui"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "weavr"
 path = "src/main.rs"
 
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/weavr-v{ version }-{ target }.tar.gz"
+bin-dir = "weavr-v{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/weavr-v{ version }-{ target }.zip"
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/weavr-v{ version }-{ target }.zip"
+pkg-fmt = "zip"
+
 [lints]
 workspace = true
 
 [features]
-default = ["jj", "ast-all"]
+default = ["jj", "ast-all", "mcp"]
 jj = ["dep:weavr-jj"]
 # Optional legacy direct LLM API providers (excluded from default builds;
 # external coding agents use `weavr inspect` / `resolve` / `--proposals` with zero HTTP deps)
@@ -35,7 +49,7 @@ ast-go = ["ast", "weavr-ast/go"]
 ast-toml = ["ast", "weavr-ast/toml"]
 ast-json = ["ast", "weavr-ast/json"]
 ast-all = ["ast-rust", "ast-csharp", "ast-typescript", "ast-go", "ast-toml", "ast-json"]
-# Optional stdio MCP server (`weavr mcp`) with zero extra dependencies
+# Stdio MCP server (`weavr mcp`) with zero extra dependencies (enabled by default)
 mcp = []
 
 [dependencies]

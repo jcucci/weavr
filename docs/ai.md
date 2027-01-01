@@ -120,24 +120,20 @@ See [CLI reference](cli.md) and [TUI usage](tui.md#proposal-review---proposals) 
 - **Transparent**: Confidence scores and rationales are surfaced in both the TUI and JSON logs.
 - **Deterministic**: Applying a manifest produces identical, replayable output.
 
-## Optional Stdio MCP Server (`weavr mcp`)
+## Built-in Stdio MCP Server (`weavr mcp`)
 
-When compiled with `--features mcp`, weavr exposes a lightweight, synchronous stdio MCP server (`weavr mcp`) over newline-delimited JSON-RPC 2.0. It adds **zero extra crate dependencies** and **zero async/tokio overhead**, and delegates directly to the same internal service layer as the CLI.
+Enabled by default via the `mcp` feature (zero extra crate dependencies and zero async/tokio overhead), `weavr mcp` exposes a lightweight, synchronous stdio MCP server over newline-delimited JSON-RPC 2.0 that delegates directly to the same internal service layer as the CLI.
 
 ### Choosing CLI + Skill vs. MCP
 
 | Integration | Best for | Trade-offs |
 |-------------|----------|------------|
 | **CLI + `SKILL.md` (default)** | Coding agents with shell access (Claude Code, Codex, Antigravity, Gemini CLI, Cursor, OpenCode) | Near-zero idle context cost (skill loads only when conflicts appear), works in the default binary, no server process |
-| **Stdio MCP (`--features mcp`)** | Sandboxed / IDE agents with strict shell-approval policies, or hosts that prefer typed JSON Schema tool calls | Tool schemas occupy context while the server is configured; `readOnlyHint: true` lets hosts auto-approve inspection without shell prompts, and multiline `manual` code passes as typed JSON without shell-quoting pitfalls |
+| **Stdio MCP (`weavr mcp`)** | Sandboxed / IDE agents with strict shell-approval policies, or hosts that prefer typed JSON Schema tool calls | Tool schemas occupy context while the server is configured; `readOnlyHint: true` lets hosts auto-approve inspection without shell prompts, and multiline `manual` code passes as typed JSON without shell-quoting pitfalls |
 
-### Build and configure
+### Configure
 
-Prebuilt [GitHub release binaries](https://github.com/jcucci/weavr/releases) include `weavr mcp` out of the box. When building from source, enable the `mcp` feature:
-
-```bash
-cargo install weavr-cli --features mcp
-```
+Both pre-built [GitHub release binaries](https://github.com/jcucci/weavr/releases) and default `crates.io` installs (`cargo binstall weavr-cli` / `cargo install --locked weavr-cli`) include `weavr mcp` out of the box (pass `--no-default-features` to omit it in minimal builds).
 
 Add weavr to your MCP host configuration (for example, Claude Desktop, Cursor, or IDE MCP settings):
 

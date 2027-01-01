@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
+readme.workspace = true
 repository.workspace = true
 description = "Terminal UI for weavr merge conflict resolver"
 keywords = ["tui", "terminal", "ratatui", "merge"]

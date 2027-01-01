@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-31
+
+### Added
+
+- **Expanded deterministic AST & manifest structural mergers (`weavr-ast`)** — Added intra-declaration Rust merging (`struct` fields, `enum` variants, `match` arms, and literal collections) plus pure-Rust TOML (`Cargo.toml`) and JSON (`package.json`) structural mergers (`ast-toml`, `ast-json`), all included in `ast-all`
+- **Enclosing symbol scope metadata in `weavr inspect` & MCP** — Added `--include-scope` (enabled by default in `weavr mcp`) to attach enclosing function/type/module signatures and scope context to conflicted hunks, reducing follow-up file reads by coding agents
+- **Compound AST pre-pass + inspect workflow** — Added `--inspect-remaining` for headless partial AST merges, single-call `ast_merge_conflicts` with `inspect_remaining: true`, and post-resolve `remaining_repo_conflicts` summaries to cut agent round trips
+- **Automated A/B/C evaluation harness & baseline benchmarks (`evals/`, `docs/benchmarks.md`)** — Added deterministic Git and Jujutsu (`jj`) merge-conflict scenarios (`S1`–`S6`), automated grading pipeline, and published 216-trial benchmark results across 4 models and 2 harnesses (`98.6%` strict pass rate, `100%` clean-segment fidelity)
+- **`cargo-binstall` support & hardened release pipeline** — Added `[package.metadata.binstall]` to `weavr-cli`, expanded pre-built release targets to 8 platforms (adding `aarch64-unknown-linux-musl` and `aarch64-pc-windows-msvc`), added `SHA256SUMS` verification, `workflow_dispatch` dry-runs, changelog extraction (`scripts/extract-changelog.sh`), OIDC Trusted Publishing support for `crates.io`, and [`RELEASING.md`](RELEASING.md)
+
+### Changed
+
+- **Enabled `mcp` by default on `weavr-cli`** — `default = ["jj", "ast-all", "mcp"]` (zero extra dependencies) so `cargo binstall weavr-cli`, `cargo install --locked weavr-cli`, and pre-built GitHub Release binaries ship identical features out of the box
+- **Packaged release archives & `crates.io` metadata** — Release archives now unpack into `weavr-vX.Y.Z-<target>/` with `LICENSE-MIT`, `LICENSE-APACHE`, `README.md`, and `CHANGELOG.md`, and all workspace crates include `readme` metadata
+
 ## [0.1.0] - 2026-12-25
 
 ### Added
@@ -23,5 +38,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Optional legacy direct API providers (`weavr-ai`)** — Opt-in `--features ai-claude|ai-openai|ai-local|ai-all` standalone direct LLM provider mode excluded from default and release builds
 - **CI and release automation** — Cross-platform GitHub Actions CI, prebuilt multi-target release binaries with SHA-256 checksums, and tiered crates.io publishing workflow
 
-[Unreleased]: https://github.com/jcucci/weavr/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jcucci/weavr/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/jcucci/weavr/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/jcucci/weavr/releases/tag/v0.1.0
